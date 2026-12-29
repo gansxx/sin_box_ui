@@ -60,6 +60,22 @@ class MainActivity : FlutterActivity() {
                         startActivity(AndroidReleaseUpdater.buildUnknownSourcesSettingsIntent(this))
                         result.success(true)
                     }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")?.trim() ?: ""
+                        if (!url.startsWith("https://")) {
+                            result.error("INVALID_URL", "Only https:// URLs are allowed", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("OPEN_URL_FAILED", e.message ?: e.javaClass.simpleName, null)
+                        }
+                    }
                     "downloadAndInstallApk" -> {
                         val url = call.argument<String>("url") ?: ""
                         val fileName = call.argument<String>("fileName") ?: "update.apk"

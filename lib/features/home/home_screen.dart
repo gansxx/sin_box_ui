@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -101,13 +103,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             child: Chip(
               avatar: Icon(
                 settings.serviceMode == ServiceMode.vpn
-                    ? Icons.vpn_lock_rounded
+                    ? Icons.shield_rounded
                     : Icons.lan_outlined,
                 size: 16,
-                color: cs.primary,
+                color: settings.serviceMode == ServiceMode.vpn
+                    ? AppTheme.primaryEmerald
+                    : cs.primary,
               ),
               label: Text(
-                _serviceModeLabel(settings.serviceMode, s),
+                settings.serviceMode == ServiceMode.vpn
+                    ? 'TUN'
+                    : _serviceModeLabel(settings.serviceMode, s),
                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
               ),
               visualDensity: VisualDensity.compact,
@@ -156,6 +162,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                   fontSize: 13,
                                 ),
                               ),
+                            ),
+                            FilledButton.tonal(
+                              onPressed: updateState.updating
+                                  ? null
+                                  : () {
+                                      final res = updateState.result!;
+                                      if (res.isGitRepo ||
+                                          res.selectedAsset != null ||
+                                          Platform.isWindows) {
+                                        ref
+                                            .read(updateProvider.notifier)
+                                            .applyAndRestart();
+                                      } else {
+                                        ref.read(navIndexProvider.notifier).state =
+                                            6;
+                                      }
+                                    },
+                              child: Text(s.updateNow),
                             ),
                             TextButton(
                               onPressed: () =>
@@ -444,32 +468,65 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
                   const SizedBox(height: 24),
 
-                  // Routing mode selector
+                  // Routing mode & Service mode (System Proxy / TUN / Proxy Only) switchers
                   Center(
-                    child: SegmentedButton<RoutingMode>(
-                      segments: [
-                        ButtonSegment(
-                          value: RoutingMode.rule,
-                          icon: const Icon(Icons.alt_route_rounded, size: 18),
-                          label: Text(s.modeRule),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        SegmentedButton<RoutingMode>(
+                          segments: [
+                            ButtonSegment(
+                              value: RoutingMode.rule,
+                              icon: const Icon(Icons.alt_route_rounded, size: 18),
+                              label: Text(s.modeRule),
+                            ),
+                            ButtonSegment(
+                              value: RoutingMode.global,
+                              icon: const Icon(Icons.public_rounded, size: 18),
+                              label: Text(s.modeGlobal),
+                            ),
+                            ButtonSegment(
+                              value: RoutingMode.direct,
+                              icon: const Icon(Icons.near_me_outlined, size: 18),
+                              label: Text(s.modeDirect),
+                            ),
+                          ],
+                          selected: {settings.routingMode},
+                          onSelectionChanged: (sel) {
+                            ref
+                                .read(connectionProvider.notifier)
+                                .switchRoutingMode(sel.first);
+                          },
                         ),
-                        ButtonSegment(
-                          value: RoutingMode.global,
-                          icon: const Icon(Icons.public_rounded, size: 18),
-                          label: Text(s.modeGlobal),
-                        ),
-                        ButtonSegment(
-                          value: RoutingMode.direct,
-                          icon: const Icon(Icons.near_me_outlined, size: 18),
-                          label: Text(s.modeDirect),
+                        SegmentedButton<ServiceMode>(
+                          segments: [
+                            if (!Platform.isAndroid)
+                              ButtonSegment(
+                                value: ServiceMode.systemProxy,
+                                icon: const Icon(Icons.computer_rounded, size: 18),
+                                label: Text(s.svcSystemProxy),
+                              ),
+                            ButtonSegment(
+                              value: ServiceMode.vpn,
+                              icon: const Icon(Icons.shield_outlined, size: 18),
+                              label: Text(s.svcVpn),
+                            ),
+                            ButtonSegment(
+                              value: ServiceMode.proxyOnly,
+                              icon: const Icon(Icons.lan_outlined, size: 18),
+                              label: Text(s.svcProxyOnly),
+                            ),
+                          ],
+                          selected: {settings.serviceMode},
+                          onSelectionChanged: (sel) {
+                            ref
+                                .read(connectionProvider.notifier)
+                                .switchServiceMode(sel.first);
+                          },
                         ),
                       ],
-                      selected: {settings.routingMode},
-                      onSelectionChanged: (sel) {
-                        ref
-                            .read(connectionProvider.notifier)
-                            .switchRoutingMode(sel.first);
-                      },
                     ),
                   ),
 

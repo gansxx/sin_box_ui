@@ -1,13 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/config/app_build_info.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../analytics/widgets/survey_widget.dart';
+import '../core/services/windows_tun_helper.dart';
 import '../state/app_providers.dart';
 import 'models/app_settings.dart';
 
@@ -81,6 +81,7 @@ class SettingsScreen extends ConsumerWidget {
     final conn = ref.watch(connectionProvider);
     final updateState = ref.watch(updateProvider);
     final updateNotifier = ref.read(updateProvider.notifier);
+    final isAdminAsync = Platform.isWindows ? ref.watch(windowsAdminProvider) : null;
     final cs = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -151,10 +152,80 @@ class SettingsScreen extends ConsumerWidget {
                       ),
                     ],
                     onChanged: (v) {
-                      if (v != null) notifier.update(settings.copyWith(serviceMode: v));
+                      if (v != null) {
+                        ref.read(connectionProvider.notifier).switchServiceMode(v);
+                      }
                     },
                   ),
                 ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.layers_outlined),
+                  title: Text(s.tunStack),
+                  trailing: DropdownButton<TunStack>(
+                    value: settings.tunStack,
+                    underline: const SizedBox.shrink(),
+                    items: const [
+                      DropdownMenuItem(value: TunStack.mixed, child: Text('mixed')),
+                      DropdownMenuItem(value: TunStack.system, child: Text('system')),
+                      DropdownMenuItem(value: TunStack.gvisor, child: Text('gvisor')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) notifier.update(settings.copyWith(tunStack: v));
+                    },
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.security_rounded),
+                  title: Text(s.tunStrictRoute),
+                  value: settings.strictRoute,
+                  onChanged: (v) => notifier.update(settings.copyWith(strictRoute: v)),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.alt_route_rounded),
+                  title: Text(s.tunAutoRoute),
+                  value: settings.tunAutoRoute,
+                  onChanged: (v) => notifier.update(settings.copyWith(tunAutoRoute: v)),
+                ),
+                if (Platform.isWindows) ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: Icon(
+                      (isAdminAsync?.valueOrNull ?? false)
+                          ? Icons.verified_user_rounded
+                          : Icons.admin_panel_settings_outlined,
+                      color: (isAdminAsync?.valueOrNull ?? false)
+                          ? AppTheme.primaryEmerald
+                          : AppTheme.accentAmber,
+                    ),
+                    title: Text(s.adminPrivilege),
+                    subtitle: Text(
+                      (isAdminAsync?.valueOrNull ?? false)
+                          ? s.adminGranted
+                          : s.adminRequired,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: (isAdminAsync?.valueOrNull ?? false)
+                        ? const Icon(Icons.check_circle, color: AppTheme.primaryEmerald)
+                        : TextButton.icon(
+                            onPressed: () async {
+                              try {
+                                await WindowsTunHelper.relaunchAsAdmin();
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.shield_outlined, size: 16),
+                            label: Text(s.relaunchAsAdmin),
+                          ),
+                  ),
+                ],
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.settings_ethernet_rounded),
@@ -414,6 +485,7 @@ class SettingsScreen extends ConsumerWidget {
                       const SizedBox(height: 12),
                       Wrap(
                         spacing: 8,
+                        runSpacing: 8,
                         children: [
                           if (updateState.result!.isGitRepo ||
                               updateState.result!.selectedAsset != null)
@@ -426,27 +498,53 @@ class SettingsScreen extends ConsumerWidget {
                               label: Text(
                                 updateState.result!.isGitRepo
                                     ? s.updateAndRestart
-                                    : (s.isZh ? '下载并安装更新' : 'Download & Install'),
+                                    : s.autoDownloadInstall,
                               ),
                             ),
-                          if (updateState.result!.downloadUrl != null)
+                          if (Platform.isWindows)
+                            FilledButton.tonalIcon(
+                              onPressed: updateState.updating
+                                  ? null
+                                  : () => updateNotifier.launchStandaloneUpdater(),
+                              icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                              label: Text(s.launchStandaloneUpdater),
+                            ),
+                          if (updateState.result!.releasePageUrl != null)
                             OutlinedButton.icon(
-                              onPressed: () {
-                                Clipboard.setData(
-                                  ClipboardData(
-                                    text: updateState.result!.downloadUrl!,
-                                  ),
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text(s.copied)),
-                                );
-                              },
-                              icon: const Icon(Icons.link_rounded, size: 18),
+                              onPressed: () => updateNotifier.openReleaseInBrowser(
+                                updateState.result!.releasePageUrl!,
+                              ),
+                              icon: const Icon(Icons.public_rounded, size: 18),
                               label: Text(s.openRelease),
                             ),
                         ],
                       ),
                     ],
+                  ],
+                  if (Platform.isWindows &&
+                      !(updateState.result?.hasUpdate ?? false)) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: updateState.updating
+                              ? null
+                              : () => updateNotifier.launchStandaloneUpdater(),
+                          icon: const Icon(Icons.system_update_alt_rounded, size: 18),
+                          label: Text(s.launchStandaloneUpdater),
+                        ),
+                        if (updateState.result?.isGitRepo ?? false)
+                          OutlinedButton.icon(
+                            onPressed: updateState.checking
+                                ? null
+                                : () => updateNotifier.checkReleases(),
+                            icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                            label: Text(s.checkReleaseBtn),
+                          ),
+                      ],
+                    ),
                   ],
                   if (updateState.statusMessage != null) ...[
                     const SizedBox(height: 8),

@@ -198,18 +198,23 @@ class SingBoxConfigGenerator {
     ];
 
     if (!isAndroid && settings.serviceMode == ServiceMode.vpn) {
+      final rawIfName = settings.tunInterfaceName.trim();
+      final sanitizedIfName = rawIfName.replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '');
+      final interfaceName =
+          sanitizedIfName.isNotEmpty ? sanitizedIfName : 'singbox-tun';
       inbounds.add({
         'type': 'tun',
         'tag': 'tun-in',
-        'interface_name': 'singbox-tun',
+        'interface_name': interfaceName,
         'address': [
           '172.19.0.1/30',
           if (settings.enableIpv6) 'fdfe:dcba:9876::1/126',
         ],
         'mtu': settings.mtu,
-        'auto_route': true,
+        'auto_route': settings.tunAutoRoute,
         'strict_route': settings.strictRoute,
-        'stack': 'system',
+        'stack': settings.tunStack.name,
+        'endpoint_independent_nat': true,
       });
     }
 

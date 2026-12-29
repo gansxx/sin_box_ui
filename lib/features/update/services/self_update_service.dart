@@ -323,8 +323,148 @@ class SelfUpdateService {
     return pullRes.stdout.toString().trim();
   }
 
+  /// Builds deterministic CLI arguments for `sin_box_updater.exe`.
+  static List<String> buildWindowsUpdaterArgs({
+    required String repo,
+    required String currentVersion,
+    required String targetDir,
+    required String exeName,
+    required int waitPid,
+    String? assetUrl,
+    String? sha256Digest,
+    String? logFile,
+    bool force = false,
+    bool relocated = true,
+  }) {
+    return <String>[
+      if (relocated) '--relocated',
+      '--repo',
+      repo,
+      '--current-version',
+      currentVersion,
+      '--target-dir',
+      targetDir,
+      '--exe',
+      exeName,
+      '--wait-pid',
+      '$waitPid',
+      if (assetUrl != null && assetUrl.isNotEmpty) ...['--asset-url', assetUrl],
+      if (sha256Digest != null && sha256Digest.isNotEmpty) ...[
+        '--sha256',
+        sha256Digest,
+      ],
+      if (logFile != null && logFile.isNotEmpty) ...['--log-file', logFile],
+      if (force) '--force',
+    ];
+  }
+
+  Future<String?> findWindowsUpdaterExe() async {
+    if (!Platform.isWindows) return null;
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    final candidates = <String>[
+      p.join(exeDir, 'sin_box_updater.exe'),
+      p.join(
+        Directory.current.path,
+        'build',
+        'windows',
+        'x64',
+        'runner',
+        'Release',
+        'sin_box_updater.exe',
+      ),
+    ];
+    for (final c in candidates) {
+      if (await File(c).exists()) return c;
+    }
+    return null;
+  }
+
+  /// Copies `sin_box_updater.exe` into %TEMP% and launches it detached so it
+  /// can upgrade the entire application directory (including itself) cleanly.
+  Future<void> launchExternalWindowsUpdater({
+    ReleaseAssetInfo? asset,
+    required Future<void> Function() onBeforeExit,
+    bool force = false,
+    bool exitApp = true,
+  }) async {
+    if (!Platform.isWindows) {
+      throw UnsupportedError('External updater is only supported on Windows.');
+    }
+    if (asset != null &&
+        !AppUpdatePolicy.isTrustedGitHubDownloadUrl(asset.downloadUrl)) {
+      throw StateError('Untrusted download URL: ${asset.downloadUrl}');
+    }
+
+    final updaterSrc = await findWindowsUpdaterExe();
+    if (updaterSrc == null) {
+      throw StateError(
+        'sin_box_updater.exe not found next to ${Platform.resolvedExecutable}',
+      );
+    }
+
+    final tmpRoot = await getTemporaryDirectory();
+    final workDir = Directory(p.join(tmpRoot.path, 'sin_box_ui_updater'));
+    if (!await workDir.exists()) {
+      await workDir.create(recursive: true);
+    }
+    final relocatedExe = p.join(workDir.path, 'sin_box_updater.exe');
+    await File(updaterSrc).copy(relocatedExe);
+
+    final exePath = Platform.resolvedExecutable;
+    final targetDir = p.dirname(exePath);
+    final exeName = p.basename(exePath);
+    final logFile = p.join(workDir.path, 'updater.log');
+
+    final args = buildWindowsUpdaterArgs(
+      repo: '${AppBuildInfo.githubOwner}/${AppBuildInfo.githubRepo}',
+      currentVersion: AppBuildInfo.appVersion,
+      targetDir: targetDir,
+      exeName: exeName,
+      waitPid: exitApp ? pid : 0,
+      assetUrl: asset?.downloadUrl,
+      sha256Digest: AppUpdatePolicy.normalizeSha256Digest(asset?.sha256Digest),
+      logFile: logFile,
+      force: force,
+    );
+
+    if (exitApp) {
+      await onBeforeExit();
+    }
+
+    await Process.start(
+      relocatedExe,
+      args,
+      workingDirectory: workDir.path,
+      mode: ProcessStartMode.detached,
+    );
+
+    if (exitApp) {
+      exit(0);
+    }
+  }
+
+  /// Opens a trusted https:// release page in the system browser.
+  Future<void> openReleasePageInBrowser(String url) async {
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.scheme.toLowerCase() != 'https') {
+      throw StateError('Only https:// URLs can be opened.');
+    }
+    if (Platform.isWindows) {
+      await Process.start(
+        'cmd',
+        ['/c', 'start', '', trimmed],
+        runInShell: true,
+        mode: ProcessStartMode.detached,
+      );
+    } else if (Platform.isAndroid) {
+      await _updaterChannel.invokeMethod<bool>('openUrl', {'url': trimmed});
+    }
+  }
+
   /// Downloads a trusted GitHub Windows Release ZIP, verifies SHA-256 when provided,
   /// stages extraction, launches a detached updater script, and exits cleanly.
+  /// Prefers the dedicated native `sin_box_updater.exe` whenever available.
   Future<void> downloadAndApplyWindowsRelease(
     ReleaseAssetInfo asset, {
     required Future<void> Function() onBeforeExit,
@@ -332,6 +472,16 @@ class SelfUpdateService {
   }) async {
     if (!AppUpdatePolicy.isTrustedGitHubDownloadUrl(asset.downloadUrl)) {
       throw StateError('Untrusted download URL: ${asset.downloadUrl}');
+    }
+
+    final updaterExe = await findWindowsUpdaterExe();
+    if (updaterExe != null) {
+      await launchExternalWindowsUpdater(
+        asset: asset,
+        onBeforeExit: onBeforeExit,
+        exitApp: true,
+      );
+      return;
     }
 
     final tmpRoot = await getTemporaryDirectory();

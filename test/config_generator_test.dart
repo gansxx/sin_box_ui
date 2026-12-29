@@ -173,14 +173,43 @@ void main() {
     expect(androidRules.any((r) => r.containsKey('process_name')), isFalse);
   });
 
-  test('adds TUN inbound on Windows VPN mode only', () {
+  test('adds TUN inbound on Windows VPN mode with custom stack and routing options', () {
     final winTun = SingBoxConfigGenerator.generate(
       profile: buildDummyProfile(),
-      settings: const AppSettings(serviceMode: ServiceMode.vpn),
+      settings: const AppSettings(
+        serviceMode: ServiceMode.vpn,
+        tunStack: TunStack.gvisor,
+        tunInterfaceName: 'my tun@01',
+        tunAutoRoute: false,
+        strictRoute: false,
+        mtu: 1500,
+        enableIpv6: true,
+      ),
       isAndroid: false,
     );
     final winInbounds = (winTun['inbounds'] as List).cast<Map<String, dynamic>>();
-    expect(winInbounds.any((i) => i['type'] == 'tun'), isTrue);
+    final tun = winInbounds.firstWhere((i) => i['type'] == 'tun');
+    expect(tun['stack'], 'gvisor');
+    expect(tun['interface_name'], 'mytun01');
+    expect(tun['auto_route'], isFalse);
+    expect(tun['strict_route'], isFalse);
+    expect(tun['mtu'], 1500);
+    expect(tun['endpoint_independent_nat'], isTrue);
+    expect((tun['address'] as List), contains('fdfe:dcba:9876::1/126'));
+
+    // Settings JSON round-trip preserves TUN fields
+    const original = AppSettings(
+      serviceMode: ServiceMode.vpn,
+      tunStack: TunStack.system,
+      tunInterfaceName: 'custom-tun',
+      tunAutoRoute: false,
+      strictRoute: true,
+    );
+    final restored = AppSettings.fromJson(original.toJson());
+    expect(restored.tunStack, TunStack.system);
+    expect(restored.tunInterfaceName, 'custom-tun');
+    expect(restored.tunAutoRoute, isFalse);
+    expect(restored.strictRoute, isTrue);
 
     final androidVpn = SingBoxConfigGenerator.generate(
       profile: buildDummyProfile(),

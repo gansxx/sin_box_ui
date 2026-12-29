@@ -11,6 +11,7 @@ import '../analytics/services/posthog_analytics_client.dart';
 import '../config/services/singbox_config_generator.dart';
 import '../core/services/clash_api_client.dart';
 import '../core/services/core_engine.dart';
+import '../core/services/windows_tun_helper.dart';
 import '../ip_check/models/ip_check_models.dart';
 import '../ip_check/services/ip_check_service.dart';
 import '../profile/models/proxy_node.dart';
@@ -34,6 +35,12 @@ final coreEngineProvider = Provider<CoreEngine>((ref) {
   final engine = createPlatformCoreEngine();
   ref.onDispose(engine.dispose);
   return engine;
+});
+
+// Windows Administrator elevation check (used by TUN mode UI)
+final windowsAdminProvider = FutureProvider<bool>((ref) async {
+  if (!Platform.isWindows) return false;
+  return WindowsTunHelper.isRunningAsAdmin();
 });
 
 // Active navigation tab index (matches _MainShell._pages)
@@ -751,6 +758,16 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
     }
   }
 
+  Future<void> switchServiceMode(ServiceMode mode) async {
+    final settingsNotifier = _ref.read(settingsProvider.notifier);
+    final current = _ref.read(settingsProvider);
+    if (current.serviceMode == mode) return;
+    await settingsNotifier.update(current.copyWith(serviceMode: mode));
+    if (state.isConnected) {
+      await connect();
+    }
+  }
+
   Future<void> switchNode(ProxyProfile profile, ProxyNode node) async {
     await _ref.read(profilesProvider.notifier).selectNode(profile.id, node.id);
     if (state.isConnected) {
@@ -1116,13 +1133,13 @@ class UpdateNotifier extends StateNotifier<UpdateStateData> {
     state = state.copyWith(bannerDismissed: true);
   }
 
-  Future<void> check({bool silent = false}) async {
+  Future<void> check({bool silent = false, bool preferReleases = false}) async {
     if (!silent) {
       state = state.copyWith(checking: true, clearStatus: true, bannerDismissed: false);
     } else {
       state = state.copyWith(checking: true);
     }
-    final res = await _service.checkForUpdates();
+    final res = await _service.checkForUpdates(preferReleases: preferReleases);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(
@@ -1138,9 +1155,42 @@ class UpdateNotifier extends StateNotifier<UpdateStateData> {
         properties: {
           'has_update': res.hasUpdate,
           'is_git_repo': res.isGitRepo,
+          'prefer_releases': preferReleases,
           'remote_version': res.remoteVersion,
         },
       ));
+    }
+  }
+
+  Future<void> checkReleases() => check(preferReleases: true);
+
+  Future<void> launchStandaloneUpdater({bool force = false}) async {
+    state = state.copyWith(updating: true, clearStatus: true, clearProgress: true);
+    try {
+      await _service.launchExternalWindowsUpdater(
+        asset: state.result?.selectedAsset,
+        force: force,
+        exitApp: true,
+        onBeforeExit: () async {
+          await _ref.read(connectionProvider.notifier).disconnect();
+        },
+      );
+    } catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(
+        updating: false,
+        clearProgress: true,
+        statusMessage: e.toString(),
+      );
+    }
+  }
+
+  Future<void> openReleaseInBrowser(String url) async {
+    try {
+      await _service.openReleasePageInBrowser(url);
+    } catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(statusMessage: e.toString());
     }
   }
 

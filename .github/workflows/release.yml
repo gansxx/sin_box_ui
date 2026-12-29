@@ -36,7 +36,7 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$clean" >> $env:GITHUB_OUTPUT
 
-      - name: Fetch sing-box core
+      - name: Fetch sing-box core & wintun.dll
         shell: pwsh
         run: |
           $ver = '1.14.12'
@@ -46,6 +46,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "assets\bin\windows" | Out-Null
           $exe = Get-ChildItem "$env:TEMP\sb-win" -Filter "sing-box.exe" -Recurse | Select-Object -First 1
           Copy-Item -Force $exe.FullName "assets\bin\windows\sing-box.exe"
+          $wtVer = '0.14.1'
+          $wtZip = "$env:TEMP\wintun.zip"
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-$wtVer.zip" -OutFile $wtZip
+          Expand-Archive -Path $wtZip -DestinationPath "$env:TEMP\wt-win" -Force
+          $wtDll = Get-ChildItem "$env:TEMP\wt-win" -Filter "wintun.dll" -Recurse | Where-Object { $_.FullName -match "amd64" } | Select-Object -First 1
+          Copy-Item -Force $wtDll.FullName "assets\bin\windows\wintun.dll"
 
       - name: Install dependencies
         run: flutter pub get
@@ -53,15 +59,28 @@ jobs:
       - name: Build Windows release
         run: flutter build windows --release --build-name=${{ steps.ver.outputs.version }} --dart-define=APP_VERSION=${{ steps.ver.outputs.version }} --dart-define=APP_COMMIT=${{ github.sha }}
 
+      - name: Verify Windows bundle contents
+        shell: pwsh
+        run: |
+          $rel = "build\windows\x64\runner\Release"
+          foreach ($f in @("sin_box_ui.exe", "sin_box_updater.exe", "sing-box.exe", "wintun.dll")) {
+            $p = Join-Path $rel $f
+            if (-not (Test-Path $p)) { throw "Missing required bundle file: $p" }
+            Write-Host "OK: $p ($((Get-Item $p).Length) bytes)"
+          }
+
       - name: Package Windows zip
         shell: pwsh
         run: |
           Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "SinBoxUI-windows-x64.zip" -Force
+          Copy-Item -Force "build\windows\x64\runner\Release\sin_box_updater.exe" "sin_box_updater.exe"
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-dist
-          path: SinBoxUI-windows-x64.zip
+          path: |
+            SinBoxUI-windows-x64.zip
+            sin_box_updater.exe
 
   build-android:
     name: Build Android Release
@@ -69,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -156,4 +175,5 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/SinBoxUI-windows-x64.zip
+            artifacts/sin_box_updater.exe
             artifacts/*.apk

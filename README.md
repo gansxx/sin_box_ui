@@ -9,18 +9,21 @@ A Hiddify-inspired cross-platform `sing-box` client built with **Flutter** for *
 - **现代 UI（Hiddify 风格）**：Material 3 深浅色主题、中英文切换、桌面端 `NavigationRail` / 移动端 `NavigationBar` 自适应布局、带呼吸灯动效的一键连接按钮与实时速率/流量/延迟/出口 IP 仪表盘。
 - **多协议链接与订阅解析**：支持 `VLESS`（含 `XTLS-Reality` / `uTLS` / `xtls-rprx-vision`）、`VMess`、`Trojan`、`Shadowsocks (SIP002 & Legacy)`、`Hysteria2`、`TUIC`、Base64 订阅链接以及原生 `sing-box` JSON。
 - **原生 `sing-box 1.14.x` 内核配置生成**：采用新版类型化 DNS (`type: udp` / `type: https`)、`route.default_domain_resolver` 和规则动作 (`sniff` / `hijack-dns` / `reject`)，无已废弃字段。
-- **Windows 双模式**：
+- **Windows 三模式（系统代理 / TUN / 仅代理）**：
   - **系统代理**：自动备份并写入 Windows 注册表，调用 `wininet.dll` `InternetSetOptionW` 即时生效，断开/退出时自动恢复。
-  - **TUN / VPN 模式**（需管理员权限）与 **仅代理模式**（`127.0.0.1:10808` mixed）。
-- **Android 原生 VPN 隧道**：
+  - **TUN 模式（Wintun）**：随包自动分发 `wintun.dll`（`scripts/fetch_cores.ps1` / CI 自动拉取），支持 `mixed` / `system` / `gvisor` 协议栈、`strict_route`、`auto_route`、`endpoint_independent_nat` 与自定义 MTU；非管理员身份启动 TUN 时自动通过 UAC 提权拉起独立监管进程，设置页也提供一键「以管理员重启」。
+  - **仅代理模式**：本地监听 `127.0.0.1:10808` (mixed)。
+- **Android 原生 TUN / VPN 隧道**：
   - 内置 `SingBoxVpnService`（`FOREGROUND_SERVICE_SPECIAL_USE` 前台服务 + `addDisallowedApplication` 防回环），拉起 `libsingbox.so` 并通过 `hev-socks5-tunnel.aar` (`2.21.0`) 将 TUN 流量与 DNS 转发至本地 `sing-box`。
 - **Clash API 诊断**：节点延迟测速、节点热切换、路由模式热切换（规则/全局/直连）、实时日志筛选与导出、活跃连接监控、配置 JSON 预览。
 - **订阅组与可选自动故障转移 (`urltest`)**：每个配置均作为独立订阅组管理，支持向组内追加/删除节点。内置 **默认关闭、需手动开启** 的自动故障转移开关（基于 `sing-box` 原生 `urltest`），开启后可自定义测活 URL、检测间隔、切换容差及是否中断旧连接，节点不可用时自动切换至组内其他健康节点。
 - **可视化路由规则 (`Route Rules`)**：支持按顺序拖拽排序、启停开关、预设模板（绕过局域网、拦截 QUIC、常用国内域名直连、AI/开发服务代理、常见广告拦截、远程 `.srs` 规则集），支持 `domain_suffix` / `domain` / `domain_keyword` / `ip_cidr` / `port` / `protocol` / `process_name` / `ip_is_private` / `rule_set` 与 `proxy` / `direct` / `reject` / 指定订阅组出口。
 - **多源 IP 质量与连通性检测**：免 API Key 并发查询 `Cloudflare Trace`、`IPPure`、`proxycheck.io v2`、`ipquery.io`、`ipwho.is`、`ip.guide`、`ip-api.com` 与 6 大常用服务探针，输出直连 vs 代理对比、住宅/机房与原生/广播判定及 0–100 综合风险分。详见调研报告 [docs/ip_check_research.md](docs/ip_check_research.md)。
-- **GitHub 自更新（源码 Git + 双端 Releases）**：
-  - 源码/Git 仓库运行时自动检查 `origin/<branch>` 提交差异并展示待更新 commits；若存在未提交修改会阻止覆盖，支持安全的 `git pull --ff-only` 后重启。
-  - 打包发行版启动时自动检查 GitHub Releases API（12 小时冷却，`gansxx/sin_box_ui`），严格校验 `https://` 可信 GitHub 域名（每一跳重定向）与 SHA-256 摘要：**Windows** 下载 zip 后校验、解压、独立进程替换并重启；**Android** 通过原生 `FileProvider` 下载并调用系统安装器（与 CI 共用统一签名 keystore 支持无缝覆盖安装）。
+- **GitHub 自更新（独立原生更新器 `sin_box_updater.exe` + 源码 Git + Android 安装器）**：
+  - **Windows 独立更新器 (`sin_box_updater.exe`)**：原生 C++ Win32 GUI + WinHTTP + BCrypt SHA-256 独立更新可执行程序（`windows/updater/`），支持自迁移至 `%TEMP%` 实现无锁整目录替换（包括更新自身）、每一跳重定向域名白名单校验、SHA-256 校验、备份与失败回滚、完成后自动重启主程序；也可独立运行进行检查与安装（`--check-only` / `--apply-zip` / `--silent`）。
+  - **Android 原生自动下载安装**：通过 `FileProvider` 下载并校验 SHA-256 后直接唤起系统安装器（与 CI 共用统一签名 keystore 支持无缝覆盖安装）。
+  - **源码/Git 仓库模式**：自动检查 `origin/<branch>` 提交差异并展示待更新 commits；若存在未提交修改会阻止覆盖，支持安全的 `git pull --ff-only` 后重启，同时保留「检查 GitHub Release」与「启动独立更新器」入口。
+  - **首页快捷更新**：检测到新版本后，首页横幅可直接点击「立即更新」执行下载安装，而非仅复制下载链接。
 - **专属应用图标**：提供独立生成的 512×512 PNG（Flutter 界面）、多尺寸 Windows `.ico`（16–256px）及 Android Legacy / Adaptive 图标（`scripts/render_app_icon.ps1` / `scripts/build_icons.ps1`）。
 - **Analyze PostHog 统计与 Survey 反馈 SDK（零密钥架构）**：
   - 内置无密钥 Flutter SDK（`lib/features/analytics/`），通过独立 Cloudflare Worker S2S 代理 `https://sin-box-ui-analytics.tesssuunmao.workers.dev` 转发 `/api/capture`、`/api/surveys/active`、`/api/surveys/responses`（可在「设置」中随时关闭匿名统计）。
@@ -46,6 +49,7 @@ lib/
       clash_api_client.dart             # Clash API 客户端 + 代理出口 IP 验证
       core_engine.dart                  # WindowsCoreEngine / AndroidCoreEngine
       windows_proxy_service.dart        # 注册表系统代理 + wininet.dll 刷新
+      windows_tun_helper.dart           # Windows TUN 提权与 Wintun 校验
     home/home_screen.dart
     logs/logs_screen.dart
     profile/
@@ -58,6 +62,10 @@ lib/
       settings_screen.dart
     state/app_providers.dart            # Riverpod 状态管理
     update/services/self_update_service.dart
+windows/updater/
+  CMakeLists.txt                        # 独立原生更新器 sin_box_updater.exe 构建配置
+  main.cpp                              # Win32 GUI + WinHTTP + BCrypt SHA-256 + 回滚替换
+  updater.rc                            # 图标与版本信息资源
 android/app/src/main/kotlin/com/gansxx/sin_box_ui/
   MainActivity.kt                       # MethodChannel / EventChannel + VPN 授权
   SingBoxVpnService.kt                  # VpnService + libsingbox.so + hev-socks5-tunnel
@@ -96,7 +104,7 @@ flutter test
 Windows:
 ```powershell
 flutter build windows --release
-# 输出位于 build/windows/x64/runner/Release/ (已自动打包 sing-box.exe)
+# 输出位于 build/windows/x64/runner/Release/ (已自动打包 sing-box.exe、wintun.dll 与 sin_box_updater.exe)
 ```
 
 Android:

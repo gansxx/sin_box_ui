@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../settings/models/app_settings.dart';
 import 'windows_proxy_service.dart';
+import 'windows_tun_helper.dart';
 
 enum CoreConnectionState {
   disconnected,
@@ -90,6 +91,12 @@ class WindowsCoreEngine implements CoreEngine {
   Process? _process;
   StreamSubscription<String>? _stdoutSub;
   StreamSubscription<String>? _stderrSub;
+  Timer? _elevatedTailTimer;
+  String? _elevatedPidPath;
+  String? _elevatedStopSignalPath;
+  int _elevatedOutOffset = 0;
+  int _elevatedErrOffset = 0;
+  bool _elevatedRunning = false;
   bool _stopping = false;
 
   @override
@@ -182,43 +189,100 @@ class WindowsCoreEngine implements CoreEngine {
       throw StateError(err.isEmpty ? 'Invalid sing-box configuration' : err);
     }
 
-    final proc = await Process.start(bin, ['run', '-c', configFile.path]);
-    _process = proc;
+    final isTunMode = settings.serviceMode == ServiceMode.vpn;
+    if (isTunMode) {
+      final hasWintun = await WindowsTunHelper.hasWintunDll(bin);
+      if (!hasWintun) {
+        final err =
+            'wintun.dll not found next to $bin. Re-run scripts/fetch_cores.ps1 or reinstall the release bundle.';
+        _log(err, level: 'error');
+        _stateController.add(CoreConnectionState.error);
+        throw StateError(err);
+      }
+    }
+
+    final isAdmin = isTunMode ? await WindowsTunHelper.isRunningAsAdmin() : false;
     bool exitedEarly = false;
     int? exitCode;
 
-    _stdoutSub = proc.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-      if (line.trim().isNotEmpty && !_logController.isClosed) {
-        _logController.add(CoreLogEntry.parse(line));
-      }
-    });
-    _stderrSub = proc.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-      if (line.trim().isNotEmpty && !_logController.isClosed) {
-        _logController.add(CoreLogEntry.parse(line));
-      }
-    });
+    if (isTunMode && !isAdmin) {
+      _log('Requesting Administrator privileges (UAC) for TUN mode...');
+      final supDir = configFile.parent.path;
+      final logPath = p.join(supDir, 'sing-box-tun.log');
+      final pidPath = p.join(supDir, 'sing-box-tun.pid');
+      final stopPath = p.join(supDir, 'sing-box-tun.stop');
+      final scriptPath = await WindowsTunHelper.writeElevatedSupervisorScript(
+        dir: supDir,
+        singBoxBin: bin,
+        configPath: configFile.path,
+        logPath: logPath,
+        pidPath: pidPath,
+        stopSignalPath: stopPath,
+        parentPid: pid,
+      );
+      _elevatedPidPath = pidPath;
+      _elevatedStopSignalPath = stopPath;
+      _elevatedOutOffset = 0;
+      _elevatedErrOffset = 0;
+      _elevatedRunning = true;
 
-    unawaited(proc.exitCode.then((code) async {
-      exitedEarly = true;
-      exitCode = code;
-      if (!_stopping && identical(_process, proc)) {
-        _log('sing-box exited unexpectedly with code $code', level: 'error');
-        await WindowsProxyService.restore();
-        _process = null;
-        if (!_stateController.isClosed) {
-          _stateController.add(CoreConnectionState.error);
+      final launchRes = await Process.run('powershell', [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${scriptPath.replaceAll("'", "''")}')",
+      ]);
+      if (launchRes.exitCode != 0) {
+        _elevatedRunning = false;
+        _elevatedPidPath = null;
+        _elevatedStopSignalPath = null;
+        final err = 'Administrator permission cancelled or denied for TUN mode.';
+        _log(err, level: 'error');
+        _stateController.add(CoreConnectionState.error);
+        throw StateError(err);
+      }
+
+      _startElevatedLogTail(logPath, '$logPath.err');
+    } else {
+      final proc = await Process.start(bin, ['run', '-c', configFile.path]);
+      _process = proc;
+
+      _stdoutSub = proc.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+        if (line.trim().isNotEmpty && !_logController.isClosed) {
+          _logController.add(CoreLogEntry.parse(line));
         }
-      }
-    }));
+      });
+      _stderrSub = proc.stderr
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+        if (line.trim().isNotEmpty && !_logController.isClosed) {
+          _logController.add(CoreLogEntry.parse(line));
+        }
+      });
 
-    // Wait until mixed inbound listens on 127.0.0.1:mixedPort (up to 6s).
-    final deadline = DateTime.now().add(const Duration(seconds: 6));
+      unawaited(proc.exitCode.then((code) async {
+        exitedEarly = true;
+        exitCode = code;
+        if (!_stopping && identical(_process, proc)) {
+          _log('sing-box exited unexpectedly with code $code', level: 'error');
+          await WindowsProxyService.restore();
+          _process = null;
+          if (!_stateController.isClosed) {
+            _stateController.add(CoreConnectionState.error);
+          }
+        }
+      }));
+    }
+
+    // Wait until mixed inbound listens on 127.0.0.1:mixedPort.
+    final waitTimeout =
+        (isTunMode && !isAdmin) ? const Duration(seconds: 15) : const Duration(seconds: 6);
+    final deadline = DateTime.now().add(waitTimeout);
     bool ready = false;
     while (DateTime.now().isBefore(deadline)) {
       if (exitedEarly) break;
@@ -250,7 +314,9 @@ class WindowsCoreEngine implements CoreEngine {
       await WindowsProxyService.enable(settings.mixedPort);
       _log('System proxy enabled -> 127.0.0.1:${settings.mixedPort}');
     } else if (settings.serviceMode == ServiceMode.vpn) {
-      _log('TUN mode active (requires Administrator privileges on Windows).');
+      _log(
+        'TUN mode active (interface=${settings.tunInterfaceName}, stack=${settings.tunStack.name}, mtu=${settings.mtu}, elevated=${!isAdmin})',
+      );
     } else {
       _log('Proxy-only mode listening on 127.0.0.1:${settings.mixedPort}');
     }
@@ -258,13 +324,55 @@ class WindowsCoreEngine implements CoreEngine {
     _stateController.add(CoreConnectionState.connected);
   }
 
+  void _startElevatedLogTail(String outPath, String errPath) {
+    _elevatedTailTimer?.cancel();
+    _elevatedTailTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      unawaited(_flushLogFile(outPath, isErr: false));
+      unawaited(_flushLogFile(errPath, isErr: true));
+    });
+  }
+
+  Future<void> _flushLogFile(String path, {required bool isErr}) async {
+    try {
+      final file = File(path);
+      if (!await file.exists()) return;
+      final len = await file.length();
+      final prev = isErr ? _elevatedErrOffset : _elevatedOutOffset;
+      if (len <= prev) return;
+      final raf = await file.open();
+      try {
+        await raf.setPosition(prev);
+        final bytes = await raf.read(len - prev);
+        if (isErr) {
+          _elevatedErrOffset = len;
+        } else {
+          _elevatedOutOffset = len;
+        }
+        final text = utf8.decode(bytes, allowMalformed: true);
+        for (final line in const LineSplitter().convert(text)) {
+          if (line.trim().isNotEmpty && !_logController.isClosed) {
+            _logController.add(CoreLogEntry.parse(line));
+          }
+        }
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {}
+  }
+
   @override
   Future<void> stop() async {
     _stopping = true;
     final proc = _process;
+    final wasElevated = _elevatedRunning;
+    final pidPath = _elevatedPidPath;
+    final stopPath = _elevatedStopSignalPath;
     _process = null;
+    _elevatedRunning = false;
+    _elevatedPidPath = null;
+    _elevatedStopSignalPath = null;
 
-    if (proc != null && !_stateController.isClosed) {
+    if ((proc != null || wasElevated) && !_stateController.isClosed) {
       _stateController.add(CoreConnectionState.disconnecting);
     }
 
@@ -273,6 +381,8 @@ class WindowsCoreEngine implements CoreEngine {
     await _stderrSub?.cancel();
     _stdoutSub = null;
     _stderrSub = null;
+    _elevatedTailTimer?.cancel();
+    _elevatedTailTimer = null;
 
     if (proc != null) {
       proc.kill(ProcessSignal.sigterm);
@@ -284,6 +394,20 @@ class WindowsCoreEngine implements CoreEngine {
       _log('sing-box core stopped.');
     }
 
+    if (wasElevated && stopPath != null) {
+      try {
+        await File(stopPath).writeAsString('stop');
+        final deadline = DateTime.now().add(const Duration(seconds: 4));
+        while (DateTime.now().isBefore(deadline)) {
+          if (pidPath != null && !await File(pidPath).exists()) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+      } catch (_) {}
+      _log('Elevated sing-box TUN core stopped.');
+    }
+
     if (!_stateController.isClosed) {
       _stateController.add(CoreConnectionState.disconnected);
     }
@@ -291,7 +415,8 @@ class WindowsCoreEngine implements CoreEngine {
 
   @override
   void dispose() {
-    if (_process != null) {
+    _elevatedTailTimer?.cancel();
+    if (_process != null || _elevatedRunning) {
       unawaited(stop());
     }
     _stateController.close();

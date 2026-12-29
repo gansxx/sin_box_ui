@@ -40,8 +40,16 @@ class AppStrings {
 
   String get serviceMode => isZh ? '服务模式' : 'Service Mode';
   String get svcSystemProxy => isZh ? '系统代理' : 'System Proxy';
-  String get svcVpn => isZh ? 'VPN / TUN' : 'VPN / TUN';
+  String get svcVpn => isZh ? 'TUN 模式' : 'TUN Mode';
   String get svcProxyOnly => isZh ? '仅代理' : 'Proxy Only';
+  String get tunStack => isZh ? 'TUN 协议栈' : 'TUN Stack';
+  String get tunStrictRoute => isZh ? '严格路由 (strict_route)' : 'Strict Route';
+  String get tunAutoRoute => isZh ? '自动路由 (auto_route)' : 'Auto Route';
+  String get adminPrivilege => isZh ? '管理员权限' : 'Administrator';
+  String get adminGranted => isZh ? '已提权，可直接启用 TUN' : 'Elevated — TUN ready';
+  String get adminRequired =>
+      isZh ? '启用 TUN 时将自动弹出 UAC 提权' : 'UAC prompt required when starting TUN';
+  String get relaunchAsAdmin => isZh ? '以管理员重启' : 'Relaunch as Admin';
 
   // Telemetry
   String get upload => isZh ? '上传' : 'Upload';
@@ -177,5 +185,12 @@ class AppStrings {
   String get dirtyWorktreeWarning => isZh
       ? '检测到本地有未提交的更改，为避免覆盖您的代码，已阻止自动 pull。请先提交或暂存更改。'
       : 'Uncommitted local changes detected. Fast-forward pull is blocked to protect your work.';
-  String get openRelease => isZh ? '复制下载链接' : 'Copy Download URL';
+  String get openRelease => isZh ? '浏览器打开 Release' : 'Open Release Page';
+  String get launchStandaloneUpdater =>
+      isZh ? '启动独立更新器' : 'Launch Auto Updater';
+  String get checkReleaseBtn =>
+      isZh ? '检查 GitHub Release' : 'Check Release';
+  String get autoDownloadInstall =>
+      isZh ? '自动下载并安装' : 'Auto Download & Install';
+  String get updateNow => isZh ? '立即更新' : 'Update Now';
 }

@@ -72,6 +72,8 @@ void main() {
 
     expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.text('SingBox UI'), findsWidgets);
+    // Quick Service Mode switcher (including TUN mode) is visible on Home
+    expect(find.text('TUN 模式'), findsOneWidget);
 
     await tester.tap(find.text('订阅组'));
     await tester.pump(const Duration(milliseconds: 100));
@@ -90,10 +92,12 @@ void main() {
     await tester.tap(find.text('设置'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('通用'), findsOneWidget);
+    expect(find.text('TUN 协议栈'), findsOneWidget);
 
-    await tester.drag(find.byType(ListView).last, const Offset(0, -600));
+    await tester.drag(find.byType(ListView).last, const Offset(0, -1000));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('检查更新'), findsOneWidget);
+    expect(find.text('复制下载链接'), findsNothing);
 
     // Verify Survey feedback dialog opens cleanly
     await tester.tap(find.text('首页'));

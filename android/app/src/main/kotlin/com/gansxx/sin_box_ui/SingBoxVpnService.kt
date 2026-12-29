@@ -183,10 +183,10 @@ class SingBoxVpnService : VpnService() {
                         throw IllegalStateException("hev-socks5-tunnel failed to start")
                     }
                     tproxyStarted = true
-                    VpnEventBus.emitLog("hev-socks5-tunnel started on TUN fd=${pfd.fd}")
-                    Log.i(TAG, "VPN tunnel established (fd=${pfd.fd})")
+                    VpnEventBus.emitLog("TUN mode active (hev-socks5-tunnel, fd=${pfd.fd}, MTU=$mtu, IPv6=$ipv6)")
+                    Log.i(TAG, "TUN mode established (fd=${pfd.fd}, mtu=$mtu, ipv6=$ipv6)")
                     startStatsLoop()
-                    updateNotification("Connected · VPN mode")
+                    updateNotification("Connected · TUN mode (MTU $mtu)")
                 } else {
                     VpnEventBus.emitLog("Proxy-only mode listening on 127.0.0.1:$socksPort")
                     updateNotification("Connected · Proxy 127.0.0.1:$socksPort")

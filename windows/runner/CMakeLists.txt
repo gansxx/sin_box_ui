@@ -49,3 +49,14 @@ if(EXISTS "${SINGBOX_WIN_EXE}")
     COMMENT "Bundling sing-box.exe"
   )
 endif()
+
+# Bundle wintun.dll next to the built executable when present (TUN mode).
+set(WINTUN_WIN_DLL "${CMAKE_SOURCE_DIR}/../assets/bin/windows/wintun.dll")
+if(EXISTS "${WINTUN_WIN_DLL}")
+  add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${WINTUN_WIN_DLL}"
+      "$<TARGET_FILE_DIR:${BINARY_NAME}>/wintun.dll"
+    COMMENT "Bundling wintun.dll"
+  )
+endif()

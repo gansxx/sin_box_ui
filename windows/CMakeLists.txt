@@ -52,6 +52,9 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
+# Dedicated standalone auto-updater executable.
+add_subdirectory("updater")
+
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
@@ -73,6 +76,9 @@ set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)
+
+install(TARGETS sin_box_updater RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
@@ -111,6 +117,14 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 set(SINGBOX_WIN_EXE "${CMAKE_CURRENT_SOURCE_DIR}/../assets/bin/windows/sing-box.exe")
 if(EXISTS "${SINGBOX_WIN_EXE}")
   install(FILES "${SINGBOX_WIN_EXE}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
+# Install wintun.dll next to the executable for Windows TUN mode.
+set(WINTUN_WIN_DLL "${CMAKE_CURRENT_SOURCE_DIR}/../assets/bin/windows/wintun.dll")
+if(EXISTS "${WINTUN_WIN_DLL}")
+  install(FILES "${WINTUN_WIN_DLL}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sin_box_ui/features/update/services/app_update_policy.dart';
+import 'package:sin_box_ui/features/update/services/self_update_service.dart';
 
 void main() {
   group('AppUpdatePolicy', () {
@@ -96,6 +97,32 @@ void main() {
         AppUpdatePolicy.selectWindowsZipAsset(assets)?.name,
         'SinBoxUI-windows-x64.zip',
       );
+    });
+
+    test('builds deterministic standalone Windows updater arguments', () {
+      final args = SelfUpdateService.buildWindowsUpdaterArgs(
+        repo: 'gansxx/sin_box_ui',
+        currentVersion: '1.2.0',
+        targetDir: r'C:\Apps\SinBoxUI',
+        exeName: 'sin_box_ui.exe',
+        waitPid: 1234,
+        assetUrl: 'https://github.com/gansxx/sin_box_ui/releases/download/v1.3.0/SinBoxUI-windows-x64.zip',
+        sha256Digest: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        logFile: r'C:\Temp\updater.log',
+        force: true,
+        relocated: true,
+      );
+      expect(args, contains('--relocated'));
+      expect(args, contains('--repo'));
+      expect(args, contains('gansxx/sin_box_ui'));
+      expect(args, contains('--current-version'));
+      expect(args, contains('1.2.0'));
+      expect(args, contains('--wait-pid'));
+      expect(args, contains('1234'));
+      expect(args, contains('--asset-url'));
+      expect(args, contains('--sha256'));
+      expect(args, contains('--log-file'));
+      expect(args, contains('--force'));
     });
   });
 }

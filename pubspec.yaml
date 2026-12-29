@@ -1,7 +1,7 @@
 name: sin_box_ui
 description: "Hiddify-inspired cross-platform sing-box client built with Flutter for Windows and Android."
 publish_to: 'none'
-version: 1.1.0+1100
+version: 1.2.0+1200
 
 environment:
   sdk: ^3.11.3

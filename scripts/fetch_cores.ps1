@@ -1,6 +1,7 @@
 param(
   [string]$SingBoxVersion = "1.14.12",
-  [string]$HevVersion = "2.21.0"
+  [string]$HevVersion = "2.21.0",
+  [string]$WintunVersion = "0.14.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,6 +70,20 @@ New-Item -ItemType Directory -Force -Path $LibsDir | Out-Null
 $HevAar = Join-Path $LibsDir "hev-socks5-tunnel.aar"
 Download-File "$HevBase/hev-socks5-tunnel.aar" $HevAar
 Write-Host "Installed: $HevAar"
+
+# 4. Windows wintun.dll (amd64) for sing-box TUN mode
+$WintunZip = Join-Path $TempDir "wintun-$WintunVersion.zip"
+$WintunExtract = Join-Path $TempDir "wintun-extract"
+Download-File "https://www.wintun.net/builds/wintun-$WintunVersion.zip" $WintunZip
+if (Test-Path $WintunExtract) { Remove-Item -Recurse -Force $WintunExtract }
+Expand-Archive -Path $WintunZip -DestinationPath $WintunExtract -Force
+$WintunDll = Join-Path $WintunExtract "wintun\bin\amd64\wintun.dll"
+if (-not (Test-Path $WintunDll)) {
+  $WintunDll = (Get-ChildItem -Path $WintunExtract -Filter "wintun.dll" -Recurse | Where-Object { $_.FullName -match "amd64" } | Select-Object -First 1).FullName
+}
+if (-not $WintunDll -or -not (Test-Path $WintunDll)) { throw "amd64 wintun.dll not found in archive" }
+Copy-Item -Force $WintunDll (Join-Path $WinDir "wintun.dll")
+Write-Host "Installed: $(Join-Path $WinDir 'wintun.dll')"
 
 # Cleanup temp downloads
 Remove-Item -Recurse -Force $TempDir

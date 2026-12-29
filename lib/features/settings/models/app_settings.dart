@@ -58,6 +58,19 @@ enum AppLocale {
   }
 }
 
+enum TunStack {
+  mixed,
+  system,
+  gvisor;
+
+  static TunStack fromString(String? value) {
+    return TunStack.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => TunStack.mixed,
+    );
+  }
+}
+
 class AppSettings {
   const AppSettings({
     required this.serviceMode,
@@ -70,6 +83,9 @@ class AppSettings {
     this.enableIpv6 = false,
     this.strictRoute = true,
     this.mtu = 8500,
+    this.tunStack = TunStack.mixed,
+    this.tunInterfaceName = 'singbox-tun',
+    this.tunAutoRoute = true,
     this.remoteDns = '1.1.1.1',
     this.directDns = '223.5.5.5',
     this.logLevel = 'info',
@@ -95,6 +111,9 @@ class AppSettings {
   final bool enableIpv6;
   final bool strictRoute;
   final int mtu;
+  final TunStack tunStack;
+  final String tunInterfaceName;
+  final bool tunAutoRoute;
   final String remoteDns;
   final String directDns;
   final String logLevel;
@@ -115,6 +134,9 @@ class AppSettings {
     bool? enableIpv6,
     bool? strictRoute,
     int? mtu,
+    TunStack? tunStack,
+    String? tunInterfaceName,
+    bool? tunAutoRoute,
     String? remoteDns,
     String? directDns,
     String? logLevel,
@@ -135,6 +157,9 @@ class AppSettings {
       enableIpv6: enableIpv6 ?? this.enableIpv6,
       strictRoute: strictRoute ?? this.strictRoute,
       mtu: mtu ?? this.mtu,
+      tunStack: tunStack ?? this.tunStack,
+      tunInterfaceName: tunInterfaceName ?? this.tunInterfaceName,
+      tunAutoRoute: tunAutoRoute ?? this.tunAutoRoute,
       remoteDns: remoteDns ?? this.remoteDns,
       directDns: directDns ?? this.directDns,
       logLevel: logLevel ?? this.logLevel,
@@ -157,6 +182,9 @@ class AppSettings {
         'enableIpv6': enableIpv6,
         'strictRoute': strictRoute,
         'mtu': mtu,
+        'tunStack': tunStack.name,
+        'tunInterfaceName': tunInterfaceName,
+        'tunAutoRoute': tunAutoRoute,
         'remoteDns': remoteDns,
         'directDns': directDns,
         'logLevel': logLevel,
@@ -216,6 +244,11 @@ class AppSettings {
       enableIpv6: json['enableIpv6'] as bool? ?? false,
       strictRoute: json['strictRoute'] as bool? ?? true,
       mtu: (json['mtu'] as num?)?.toInt() ?? 8500,
+      tunStack: TunStack.fromString(json['tunStack'] as String?),
+      tunInterfaceName: (json['tunInterfaceName'] as String?)?.trim().isNotEmpty == true
+          ? (json['tunInterfaceName'] as String).trim()
+          : 'singbox-tun',
+      tunAutoRoute: json['tunAutoRoute'] as bool? ?? true,
       remoteDns: json['remoteDns'] as String? ?? '1.1.1.1',
       directDns: json['directDns'] as String? ?? '223.5.5.5',
       logLevel: json['logLevel'] as String? ?? 'info',
