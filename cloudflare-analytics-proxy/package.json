@@ -1,0 +1,12 @@
+{
+  "name": "sin-box-ui-analytics",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "NODE_OPTIONS=--experimental-strip-types cf deploy"
+  },
+  "devDependencies": {
+    "cf": "^1.0.0-rc.7",
+    "wrangler": "^4.171.0"
+  }
+}

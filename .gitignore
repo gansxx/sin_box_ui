@@ -52,3 +52,8 @@ android/app/libs/*.aar
 # Local E2E test scratch (never commit credentials or test configs)
 .local_test/
 
+# Cloudflare Worker local build artifacts
+cloudflare-analytics-proxy/node_modules/
+cloudflare-analytics-proxy/.wrangler/
+cloudflare-analytics-proxy/.cloudflare/
+

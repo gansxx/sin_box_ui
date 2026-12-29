@@ -77,6 +77,7 @@ class AppSettings {
     this.customBlockDomains = const [],
     this.routeRules = const [],
     this.autoConnect = false,
+    this.analyticsEnabled = true,
   });
 
   factory AppSettings.defaults() => AppSettings(
@@ -101,6 +102,7 @@ class AppSettings {
   final List<String> customBlockDomains;
   final List<RouteRule> routeRules;
   final bool autoConnect;
+  final bool analyticsEnabled;
 
   AppSettings copyWith({
     ServiceMode? serviceMode,
@@ -120,6 +122,7 @@ class AppSettings {
     List<String>? customBlockDomains,
     List<RouteRule>? routeRules,
     bool? autoConnect,
+    bool? analyticsEnabled,
   }) {
     return AppSettings(
       serviceMode: serviceMode ?? this.serviceMode,
@@ -139,6 +142,7 @@ class AppSettings {
       customBlockDomains: customBlockDomains ?? this.customBlockDomains,
       routeRules: routeRules ?? this.routeRules,
       autoConnect: autoConnect ?? this.autoConnect,
+      analyticsEnabled: analyticsEnabled ?? this.analyticsEnabled,
     );
   }
 
@@ -160,6 +164,7 @@ class AppSettings {
         'customBlockDomains': customBlockDomains,
         'routeRules': routeRules.map((e) => e.toJson()).toList(),
         'autoConnect': autoConnect,
+        'analyticsEnabled': analyticsEnabled,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -218,6 +223,7 @@ class AppSettings {
       customBlockDomains: blockDomains,
       routeRules: parsedRules,
       autoConnect: json['autoConnect'] as bool? ?? false,
+      analyticsEnabled: json['analyticsEnabled'] as bool? ?? true,
     );
   }
 }

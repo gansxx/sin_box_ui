@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.gansxx" "\0"
-            VALUE "FileDescription", "sin_box_ui" "\0"
+            VALUE "FileDescription", "SingBox UI" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "sin_box_ui" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.gansxx. All rights reserved." "\0"
             VALUE "OriginalFilename", "sin_box_ui.exe" "\0"
-            VALUE "ProductName", "sin_box_ui" "\0"
+            VALUE "ProductName", "SingBox UI" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

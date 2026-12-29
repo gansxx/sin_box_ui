@@ -94,6 +94,14 @@ void main() {
     await tester.drag(find.byType(ListView).last, const Offset(0, -600));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('检查更新'), findsOneWidget);
+
+    // Verify Survey feedback dialog opens cleanly
+    await tester.tap(find.text('首页'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byTooltip('反馈 / Survey'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('功能需求与反馈收集'), findsOneWidget);
+    expect(find.text('提交反馈'), findsOneWidget);
   });
 
   testWidgets('renders mobile NavigationBar with Routing and IP Check tabs',

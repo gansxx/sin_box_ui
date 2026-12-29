@@ -18,9 +18,18 @@ A Hiddify-inspired cross-platform `sing-box` client built with **Flutter** for *
 - **订阅组与可选自动故障转移 (`urltest`)**：每个配置均作为独立订阅组管理，支持向组内追加/删除节点。内置 **默认关闭、需手动开启** 的自动故障转移开关（基于 `sing-box` 原生 `urltest`），开启后可自定义测活 URL、检测间隔、切换容差及是否中断旧连接，节点不可用时自动切换至组内其他健康节点。
 - **可视化路由规则 (`Route Rules`)**：支持按顺序拖拽排序、启停开关、预设模板（绕过局域网、拦截 QUIC、常用国内域名直连、AI/开发服务代理、常见广告拦截、远程 `.srs` 规则集），支持 `domain_suffix` / `domain` / `domain_keyword` / `ip_cidr` / `port` / `protocol` / `process_name` / `ip_is_private` / `rule_set` 与 `proxy` / `direct` / `reject` / 指定订阅组出口。
 - **多源 IP 质量与连通性检测**：免 API Key 并发查询 `Cloudflare Trace`、`IPPure`、`proxycheck.io v2`、`ipquery.io`、`ipwho.is`、`ip.guide`、`ip-api.com` 与 6 大常用服务探针，输出直连 vs 代理对比、住宅/机房与原生/广播判定及 0–100 综合风险分。详见调研报告 [docs/ip_check_research.md](docs/ip_check_research.md)。
-- **GitHub 自更新**：
+- **GitHub 自更新（源码 Git + 双端 Releases）**：
   - 源码/Git 仓库运行时自动检查 `origin/<branch>` 提交差异并展示待更新 commits；若存在未提交修改会阻止覆盖，支持安全的 `git pull --ff-only` 后重启。
-  - 打包发行版自动查询 GitHub Releases API（`gansxx/sin_box_ui`），展示更新说明与对应平台下载链接。
+  - 打包发行版启动时自动检查 GitHub Releases API（12 小时冷却，`gansxx/sin_box_ui`），严格校验 `https://` 可信 GitHub 域名（每一跳重定向）与 SHA-256 摘要：**Windows** 下载 zip 后校验、解压、独立进程替换并重启；**Android** 通过原生 `FileProvider` 下载并调用系统安装器（与 CI 共用统一签名 keystore 支持无缝覆盖安装）。
+- **专属应用图标**：提供独立生成的 512×512 PNG（Flutter 界面）、多尺寸 Windows `.ico`（16–256px）及 Android Legacy / Adaptive 图标（`scripts/render_app_icon.ps1` / `scripts/build_icons.ps1`）。
+- **Analyze PostHog 统计与 Survey 反馈 SDK（零密钥架构）**：
+  - 内置无密钥 Flutter SDK（`lib/features/analytics/`），通过独立 Cloudflare Worker S2S 代理 `https://sin-box-ui-analytics.tesssuunmao.workers.dev` 转发 `/api/capture`、`/api/surveys/active`、`/api/surveys/responses`（可在「设置」中随时关闭匿名统计）。
+  - 首页右上角与设置页均可打开 PostHog 风格 Survey 反馈弹窗；若远端存在针对 `app_id = sin-box-ui` 的激活问卷，会自动在首页展示可关闭的反馈卡片。
+  - 一键创建远端 PostHog 项目并绑定项目级 `phk_...` 密钥到 Worker Secret（密钥永不写入仓库）：
+    ```powershell
+    $env:POSTHOG_MCP_KEY = "<YOUR_CONTROL_PLANE_MCP_API_KEY>"
+    powershell -ExecutionPolicy Bypass -File .\scripts\provision_posthog.ps1
+    ```
 
 ## 架构 / Architecture
 

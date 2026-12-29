@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/config/app_build_info.dart';
+import '../analytics/models/posthog_models.dart';
+import '../analytics/services/posthog_analytics_client.dart';
 import '../config/services/singbox_config_generator.dart';
 import '../core/services/clash_api_client.dart';
 import '../core/services/core_engine.dart';
@@ -20,6 +22,12 @@ import '../update/services/self_update_service.dart';
 const String _settingsKey = 'sin_box_ui_settings_v1';
 const String _profilesKey = 'sin_box_ui_profiles_v1';
 const String _activeProfileIdKey = 'sin_box_ui_active_profile_v1';
+const String _lastUpdateCheckKey = 'sin_box_ui_last_update_check_ms';
+
+// PostHog Analytics client singleton (zero-secret: posts via Cloudflare S2S proxy)
+final analyticsClientProvider = Provider<PostHogAnalyticsClient>((ref) {
+  return PostHogAnalyticsClient();
+});
 
 // Core Engine singleton
 final coreEngineProvider = Provider<CoreEngine>((ref) {
@@ -694,6 +702,17 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
             settings: settings,
           );
       _ref.read(configDirtyProvider.notifier).state = false;
+      if (settings.analyticsEnabled) {
+        unawaited(_ref.read(analyticsClientProvider).capture(
+          'vpn_connected',
+          properties: {
+            'service_mode': settings.serviceMode.name,
+            'routing_mode': settings.routingMode.name,
+            'auto_failover': profile.autoFailover,
+            'node_count': profile.nodes.length,
+          },
+        ));
+      }
     } catch (e) {
       _ref.read(logsProvider.notifier).add('Connect failed: $e', level: 'error');
       state = state.copyWith(
@@ -714,6 +733,9 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   Future<void> disconnect() async {
     _stopTimers();
     await _ref.read(coreEngineProvider).stop();
+    if (_ref.read(settingsProvider).analyticsEnabled) {
+      unawaited(_ref.read(analyticsClientProvider).capture('vpn_disconnected'));
+    }
   }
 
   Future<void> switchRoutingMode(RoutingMode mode) async {
@@ -905,6 +927,18 @@ class IpCheckNotifier extends StateNotifier<IpCheckStateData> {
       );
       if (!mounted) return;
       state = state.copyWith(loading: false, report: report);
+      if (_ref.read(settingsProvider).analyticsEnabled) {
+        unawaited(_ref.read(analyticsClientProvider).capture(
+          'ip_check_completed',
+          properties: {
+            'via_proxy': useProxy,
+            'sources_ok': report.successSourceCount,
+            'sources_total': report.sources.length,
+            'risk_score': report.compositeRiskScore,
+            'ip_type': report.ipType.name,
+          },
+        ));
+      }
       if (useProxy && report.ipv4 != null) {
         _ref.read(logsProvider.notifier).add(
               'IP Check: ${report.ipv4} · ${report.displayLocation} · risk=${report.compositeRiskScore}/100 (${report.successSourceCount}/${report.sources.length} sources)',
@@ -923,24 +957,128 @@ final ipCheckProvider =
 });
 
 // ---------------------------------------------------------------------------
-// Self-Update Provider (GitHub-backed)
+// Survey Provider (PostHog-style feedback -> demand queue)
+// ---------------------------------------------------------------------------
+class SurveyStateData {
+  const SurveyStateData({
+    this.loading = false,
+    this.activeSurvey,
+    this.dismissed = false,
+  });
+
+  final bool loading;
+  final SurveyDefinition? activeSurvey;
+  final bool dismissed;
+
+  SurveyStateData copyWith({
+    bool? loading,
+    SurveyDefinition? activeSurvey,
+    bool clearSurvey = false,
+    bool? dismissed,
+  }) {
+    return SurveyStateData(
+      loading: loading ?? this.loading,
+      activeSurvey: clearSurvey ? null : (activeSurvey ?? this.activeSurvey),
+      dismissed: dismissed ?? this.dismissed,
+    );
+  }
+}
+
+class SurveyNotifier extends StateNotifier<SurveyStateData> {
+  SurveyNotifier(this._ref) : super(const SurveyStateData());
+
+  final Ref _ref;
+
+  Future<void> loadActiveSurveys() async {
+    state = state.copyWith(loading: true);
+    final client = _ref.read(analyticsClientProvider);
+    final surveys = await client.getActiveSurveys();
+    final dismissedIds = await client.getDismissedSurveyIds();
+    if (!mounted) return;
+    if (surveys.isNotEmpty) {
+      final first = surveys.first;
+      state = SurveyStateData(
+        loading: false,
+        activeSurvey: first,
+        dismissed: dismissedIds.contains(first.id),
+      );
+    } else {
+      state = const SurveyStateData(loading: false);
+    }
+  }
+
+  Future<void> dismissActive() async {
+    final active = state.activeSurvey;
+    state = state.copyWith(dismissed: true);
+    if (active != null) {
+      await _ref.read(analyticsClientProvider).dismissSurvey(active.id);
+    }
+  }
+
+  Future<SurveySubmissionResult> submit({
+    required SurveyDefinition survey,
+    required List<Map<String, dynamic>> responses,
+    String? title,
+    String? priority,
+  }) async {
+    final client = _ref.read(analyticsClientProvider);
+    final res = await client.submitSurveyResponse(
+      survey: survey,
+      responses: responses,
+      title: title,
+      priority: priority,
+    );
+    if (res.ok) {
+      if (_ref.read(settingsProvider).analyticsEnabled) {
+        unawaited(client.capture(
+          'survey_submitted',
+          properties: {
+            'survey_id': survey.id,
+            'demand_id': res.demandId,
+            'priority': priority,
+          },
+        ));
+      }
+      if (state.activeSurvey?.id == survey.id) {
+        await client.dismissSurvey(survey.id);
+        if (mounted) state = state.copyWith(dismissed: true);
+      }
+    }
+    return res;
+  }
+}
+
+final surveyProvider =
+    StateNotifierProvider<SurveyNotifier, SurveyStateData>((ref) {
+  return SurveyNotifier(ref);
+});
+
+// ---------------------------------------------------------------------------
+// Self-Update Provider (GitHub-backed: Git FF-pull + Win zip + Android APK)
 // ---------------------------------------------------------------------------
 class UpdateStateData {
   const UpdateStateData({
     this.checking = false,
     this.updating = false,
+    this.bannerDismissed = false,
+    this.downloadProgress,
     this.result,
     this.statusMessage,
   });
 
   final bool checking;
   final bool updating;
+  final bool bannerDismissed;
+  final double? downloadProgress;
   final UpdateCheckResult? result;
   final String? statusMessage;
 
   UpdateStateData copyWith({
     bool? checking,
     bool? updating,
+    bool? bannerDismissed,
+    double? downloadProgress,
+    bool clearProgress = false,
     UpdateCheckResult? result,
     String? statusMessage,
     bool clearStatus = false,
@@ -948,6 +1086,9 @@ class UpdateStateData {
     return UpdateStateData(
       checking: checking ?? this.checking,
       updating: updating ?? this.updating,
+      bannerDismissed: bannerDismissed ?? this.bannerDismissed,
+      downloadProgress:
+          clearProgress ? null : (downloadProgress ?? this.downloadProgress),
       result: result ?? this.result,
       statusMessage: clearStatus ? null : (statusMessage ?? this.statusMessage),
     );
@@ -959,27 +1100,101 @@ class UpdateNotifier extends StateNotifier<UpdateStateData> {
 
   final Ref _ref;
   static const _service = SelfUpdateService();
+  static const _cooldownMs = 12 * 60 * 60 * 1000; // 12 hours
 
-  Future<void> check() async {
-    state = state.copyWith(checking: true, clearStatus: true);
+  Future<void> checkOnStartup() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final last = prefs.getInt(_lastUpdateCheckKey) ?? 0;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - last < _cooldownMs) return;
+      await check(silent: true);
+    } catch (_) {}
+  }
+
+  void dismissBanner() {
+    state = state.copyWith(bannerDismissed: true);
+  }
+
+  Future<void> check({bool silent = false}) async {
+    if (!silent) {
+      state = state.copyWith(checking: true, clearStatus: true, bannerDismissed: false);
+    } else {
+      state = state.copyWith(checking: true);
+    }
     final res = await _service.checkForUpdates();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+        _lastUpdateCheckKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_) {}
     if (!mounted) return;
     state = state.copyWith(checking: false, result: res);
+    if (_ref.read(settingsProvider).analyticsEnabled && !silent) {
+      unawaited(_ref.read(analyticsClientProvider).capture(
+        'update_checked',
+        properties: {
+          'has_update': res.hasUpdate,
+          'is_git_repo': res.isGitRepo,
+          'remote_version': res.remoteVersion,
+        },
+      ));
+    }
   }
 
   Future<void> applyAndRestart() async {
     final res = state.result;
-    if (res == null || !res.isGitRepo) return;
-    state = state.copyWith(updating: true, clearStatus: true);
+    if (res == null) return;
+    state = state.copyWith(updating: true, clearStatus: true, clearProgress: true);
     try {
-      final msg = await _service.applyGitUpdate(res);
-      await _ref.read(connectionProvider.notifier).disconnect();
-      if (!mounted) return;
-      state = state.copyWith(updating: false, statusMessage: msg);
-      await _service.relaunchCurrentApp();
+      if (res.isGitRepo) {
+        final msg = await _service.applyGitUpdate(res);
+        await _ref.read(connectionProvider.notifier).disconnect();
+        if (!mounted) return;
+        state = state.copyWith(updating: false, statusMessage: msg);
+        await _service.relaunchCurrentApp();
+        return;
+      }
+
+      final asset = res.selectedAsset;
+      if (asset == null) {
+        throw StateError('No installable release asset found for this platform.');
+      }
+
+      if (Platform.isAndroid) {
+        await _service.downloadAndInstallAndroidRelease(
+          asset,
+          onProgress: (p) {
+            if (mounted) state = state.copyWith(downloadProgress: p);
+          },
+        );
+        if (mounted) {
+          state = state.copyWith(
+            updating: false,
+            clearProgress: true,
+            statusMessage: 'Installer launched.',
+          );
+        }
+      } else if (Platform.isWindows) {
+        await _service.downloadAndApplyWindowsRelease(
+          asset,
+          onBeforeExit: () async {
+            await _ref.read(connectionProvider.notifier).disconnect();
+          },
+          onProgress: (p) {
+            if (mounted) state = state.copyWith(downloadProgress: p);
+          },
+        );
+      }
     } catch (e) {
       if (!mounted) return;
-      state = state.copyWith(updating: false, statusMessage: e.toString());
+      state = state.copyWith(
+        updating: false,
+        clearProgress: true,
+        statusMessage: e.toString(),
+      );
     }
   }
 }

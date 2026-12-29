@@ -14,6 +14,8 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val VPN_CHANNEL = "com.gansxx.sinboxui/vpn"
         private const val EVENT_CHANNEL = "com.gansxx.sinboxui/events"
+        private const val UPDATER_CHANNEL = "com.gansxx.sinboxui/updater"
+        private const val UPDATER_EVENT_CHANNEL = "com.gansxx.sinboxui/updater_events"
         private const val VPN_PREPARE_REQUEST_CODE = 2401
     }
 
@@ -33,6 +35,69 @@ class MainActivity : FlutterActivity() {
                     VpnEventBus.detach()
                 }
             })
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    UpdaterEventBus.attach(events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    UpdaterEventBus.detach()
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getDeviceAbis" -> {
+                        result.success(Build.SUPPORTED_ABIS.toList())
+                    }
+                    "canInstallPackages" -> {
+                        result.success(AndroidReleaseUpdater.canInstallPackages(this))
+                    }
+                    "openInstallPermissionSettings" -> {
+                        startActivity(AndroidReleaseUpdater.buildUnknownSourcesSettingsIntent(this))
+                        result.success(true)
+                    }
+                    "downloadAndInstallApk" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val fileName = call.argument<String>("fileName") ?: "update.apk"
+                        val sha256 = call.argument<String>("sha256")
+                        Thread {
+                            try {
+                                val apkFile = AndroidReleaseUpdater.downloadApkToCache(
+                                    context = applicationContext,
+                                    downloadUrl = url,
+                                    fileName = fileName,
+                                    expectedSha256 = sha256,
+                                    onProgress = { done, total ->
+                                        UpdaterEventBus.emitProgress(done, total)
+                                    },
+                                )
+                                runOnUiThread {
+                                    startActivity(
+                                        AndroidReleaseUpdater.buildInstallApkIntent(
+                                            this,
+                                            apkFile,
+                                        )
+                                    )
+                                    result.success(true)
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error(
+                                        "UPDATE_FAILED",
+                                        e.message ?: e.javaClass.simpleName,
+                                        null,
+                                    )
+                                }
+                            }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VPN_CHANNEL)
             .setMethodCallHandler { call, result ->

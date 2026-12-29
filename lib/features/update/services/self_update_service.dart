@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../../../core/config/app_build_info.dart';
+import 'app_update_policy.dart';
 
 class IncomingCommit {
   const IncomingCommit({
@@ -30,6 +35,8 @@ class UpdateCheckResult {
     this.incomingCommits = const [],
     this.releaseNotes,
     this.downloadUrl,
+    this.releasePageUrl,
+    this.selectedAsset,
     this.repoRoot,
     this.error,
   });
@@ -44,12 +51,19 @@ class UpdateCheckResult {
   final List<IncomingCommit> incomingCommits;
   final String? releaseNotes;
   final String? downloadUrl;
+  final String? releasePageUrl;
+  final ReleaseAssetInfo? selectedAsset;
   final String? repoRoot;
   final String? error;
 }
 
 class SelfUpdateService {
   const SelfUpdateService();
+
+  static const MethodChannel _updaterChannel =
+      MethodChannel('com.gansxx.sinboxui/updater');
+  static const EventChannel _updaterEvents =
+      EventChannel('com.gansxx.sinboxui/updater_events');
 
   Future<String?> _findGitRepoRoot() async {
     final starts = <Directory>[
@@ -72,10 +86,12 @@ class SelfUpdateService {
     return null;
   }
 
-  Future<UpdateCheckResult> checkForUpdates() async {
-    final repoRoot = await _findGitRepoRoot();
-    if (repoRoot != null && !Platform.isAndroid) {
-      return _checkGitUpdate(repoRoot);
+  Future<UpdateCheckResult> checkForUpdates({bool preferReleases = false}) async {
+    if (!preferReleases && !Platform.isAndroid) {
+      final repoRoot = await _findGitRepoRoot();
+      if (repoRoot != null) {
+        return _checkGitUpdate(repoRoot);
+      }
     }
     return _checkGithubApiUpdate();
   }
@@ -160,6 +176,7 @@ class SelfUpdateService {
         hasUncommittedChanges: dirtyFiles.isNotEmpty,
         dirtyFiles: dirtyFiles,
         incomingCommits: commits,
+        releasePageUrl: '${AppBuildInfo.githubRepoUrl}/releases/latest',
         repoRoot: repoRoot,
       );
     } catch (e) {
@@ -169,10 +186,21 @@ class SelfUpdateService {
         currentVersion: '${AppBuildInfo.appVersion} (${AppBuildInfo.appCommit})',
         remoteVersion: 'unknown',
         hasUpdate: false,
+        releasePageUrl: '${AppBuildInfo.githubRepoUrl}/releases/latest',
         repoRoot: repoRoot,
         error: e.toString(),
       );
     }
+  }
+
+  Future<List<String>> _getAndroidAbis() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      final res =
+          await _updaterChannel.invokeListMethod<String>('getDeviceAbis');
+      if (res != null && res.isNotEmpty) return res;
+    } catch (_) {}
+    return const ['arm64-v8a'];
   }
 
   Future<UpdateCheckResult> _checkGithubApiUpdate() async {
@@ -182,35 +210,59 @@ class SelfUpdateService {
         ? 'dev'
         : AppBuildInfo.appCommit.substring(
             0,
-            AppBuildInfo.appCommit.length > 7 ? 7 : AppBuildInfo.appCommit.length,
+            AppBuildInfo.appCommit.length > 7
+                ? 7
+                : AppBuildInfo.appCommit.length,
           );
     try {
       final relRes = await http
           .get(
             Uri.parse('https://api.github.com/repos/$owner/$repo/releases/latest'),
-            headers: const {'Accept': 'application/vnd.github+json'},
+            headers: const {
+              'Accept': 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+              'User-Agent': 'SingBoxUI/${AppBuildInfo.appVersion}',
+            },
           )
           .timeout(const Duration(seconds: 15));
 
       if (relRes.statusCode == 200) {
         final rel = jsonDecode(relRes.body) as Map<String, dynamic>;
-        final tag = (rel['tag_name'] ?? '').toString();
-        final normalizedRemote = tag.startsWith('v') ? tag.substring(1) : tag;
-        final hasUpdate = _compareSemver(normalizedRemote, AppBuildInfo.appVersion) > 0;
+        final tag = (rel['tag_name'] ?? '').toString().trim();
+        final hasUpdate =
+            AppUpdatePolicy.isNewerVersion(tag, AppBuildInfo.appVersion);
+        final htmlUrl = (rel['html_url'] ?? '').toString().isNotEmpty
+            ? (rel['html_url'] as String)
+            : '${AppBuildInfo.githubRepoUrl}/releases/latest';
 
-        String? downloadUrl = (rel['html_url'] ?? '').toString();
-        final assets = rel['assets'] as List? ?? const [];
-        for (final asset in assets) {
+        final rawAssets = rel['assets'] as List? ?? const [];
+        final parsedAssets = <ReleaseAssetInfo>[];
+        for (final asset in rawAssets) {
           if (asset is! Map) continue;
-          final name = (asset['name'] ?? '').toString().toLowerCase();
-          if (Platform.isAndroid && name.contains('arm64') && name.endsWith('.apk')) {
-            downloadUrl = asset['browser_download_url']?.toString();
-            break;
-          }
-          if (Platform.isWindows && name.contains('windows') && name.endsWith('.zip')) {
-            downloadUrl = asset['browser_download_url']?.toString();
-            break;
-          }
+          final name = (asset['name'] ?? '').toString().trim();
+          final dlUrl = (asset['browser_download_url'] ?? '').toString().trim();
+          if (name.isEmpty || dlUrl.isEmpty) continue;
+          parsedAssets.add(
+            ReleaseAssetInfo(
+              name: name,
+              downloadUrl: dlUrl,
+              sizeBytes: (asset['size'] as num?)?.toInt() ?? 0,
+              sha256Digest: AppUpdatePolicy.normalizeSha256Digest(
+                asset['digest']?.toString(),
+              ),
+            ),
+          );
+        }
+
+        ReleaseAssetInfo? selected;
+        if (Platform.isAndroid) {
+          final abis = await _getAndroidAbis();
+          selected = AppUpdatePolicy.selectAndroidApkAsset(
+            parsedAssets,
+            supportedAbis: abis,
+          );
+        } else if (Platform.isWindows) {
+          selected = AppUpdatePolicy.selectWindowsZipAsset(parsedAssets);
         }
 
         return UpdateCheckResult(
@@ -220,40 +272,9 @@ class SelfUpdateService {
           remoteVersion: tag.isEmpty ? AppBuildInfo.appVersion : tag,
           hasUpdate: hasUpdate,
           releaseNotes: rel['body']?.toString(),
-          downloadUrl: downloadUrl,
-        );
-      }
-
-      // Fallback to latest commit on default branch
-      final commitRes = await http
-          .get(
-            Uri.parse(
-              'https://api.github.com/repos/$owner/$repo/commits/${AppBuildInfo.defaultBranch}',
-            ),
-            headers: const {'Accept': 'application/vnd.github+json'},
-          )
-          .timeout(const Duration(seconds: 15));
-      if (commitRes.statusCode == 200) {
-        final data = jsonDecode(commitRes.body) as Map<String, dynamic>;
-        final sha = (data['sha'] ?? '').toString();
-        final shortSha = sha.length > 7 ? sha.substring(0, 7) : sha;
-        final commitObj = Map<String, dynamic>.from(data['commit'] as Map? ?? const {});
-        final message = (commitObj['message'] ?? '').toString().split('\n').first;
-        final author = Map<String, dynamic>.from(commitObj['author'] as Map? ?? const {});
-        final date = (author['date'] ?? '').toString();
-        final differs = currentCommit != 'dev' &&
-            shortSha.isNotEmpty &&
-            !sha.startsWith(AppBuildInfo.appCommit);
-        return UpdateCheckResult(
-          isGitRepo: false,
-          branch: AppBuildInfo.defaultBranch,
-          currentVersion: '${AppBuildInfo.appVersion} ($currentCommit)',
-          remoteVersion: shortSha,
-          hasUpdate: differs,
-          incomingCommits: differs
-              ? [IncomingCommit(hash: shortSha, subject: message, date: date)]
-              : const [],
-          downloadUrl: '${AppBuildInfo.githubRepoUrl}/releases',
+          downloadUrl: selected?.downloadUrl ?? htmlUrl,
+          releasePageUrl: htmlUrl,
+          selectedAsset: selected,
         );
       }
 
@@ -263,7 +284,8 @@ class SelfUpdateService {
         currentVersion: '${AppBuildInfo.appVersion} ($currentCommit)',
         remoteVersion: 'unknown',
         hasUpdate: false,
-        error: 'GitHub API HTTP ${relRes.statusCode}',
+        releasePageUrl: '${AppBuildInfo.githubRepoUrl}/releases/latest',
+        error: 'GitHub Releases API HTTP ${relRes.statusCode}',
       );
     } catch (e) {
       return UpdateCheckResult(
@@ -272,12 +294,12 @@ class SelfUpdateService {
         currentVersion: '${AppBuildInfo.appVersion} ($currentCommit)',
         remoteVersion: 'unknown',
         hasUpdate: false,
+        releasePageUrl: '${AppBuildInfo.githubRepoUrl}/releases/latest',
         error: e.toString(),
       );
     }
   }
 
-  /// Safely fast-forwards the git repository without overwriting local edits.
   Future<String> applyGitUpdate(UpdateCheckResult check) async {
     final repoRoot = check.repoRoot;
     if (!check.isGitRepo || repoRoot == null) {
@@ -301,7 +323,159 @@ class SelfUpdateService {
     return pullRes.stdout.toString().trim();
   }
 
-  /// Relaunches the current desktop executable detached and exits cleanly.
+  /// Downloads a trusted GitHub Windows Release ZIP, verifies SHA-256 when provided,
+  /// stages extraction, launches a detached updater script, and exits cleanly.
+  Future<void> downloadAndApplyWindowsRelease(
+    ReleaseAssetInfo asset, {
+    required Future<void> Function() onBeforeExit,
+    void Function(double progress)? onProgress,
+  }) async {
+    if (!AppUpdatePolicy.isTrustedGitHubDownloadUrl(asset.downloadUrl)) {
+      throw StateError('Untrusted download URL: ${asset.downloadUrl}');
+    }
+
+    final tmpRoot = await getTemporaryDirectory();
+    final updateDir = Directory(p.join(tmpRoot.path, 'sin_box_ui_update'));
+    if (await updateDir.exists()) {
+      await updateDir.delete(recursive: true);
+    }
+    await updateDir.create(recursive: true);
+
+    final safeName = asset.name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final zipFile = File(p.join(updateDir.path, safeName));
+    final extractDir = Directory(p.join(updateDir.path, 'extracted'));
+
+    // Follow redirects manually and validate every hop is a trusted GitHub HTTPS host.
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    var currentUrl = asset.downloadUrl;
+    HttpClientResponse? activeResponse;
+    try {
+      for (var hop = 0; hop < 5; hop++) {
+        if (!AppUpdatePolicy.isTrustedGitHubDownloadUrl(currentUrl)) {
+          throw StateError('Untrusted redirect target: $currentUrl');
+        }
+        final req = await client.getUrl(Uri.parse(currentUrl));
+        req.followRedirects = false;
+        req.headers.set(HttpHeaders.userAgentHeader, 'SingBoxUI/${AppBuildInfo.appVersion}');
+        final res = await req.close();
+        if (res.statusCode >= 300 && res.statusCode < 400) {
+          final loc = res.headers.value(HttpHeaders.locationHeader);
+          await res.drain<void>();
+          if (loc == null || loc.isEmpty) {
+            throw StateError('Redirect missing Location header');
+          }
+          currentUrl = Uri.parse(currentUrl).resolve(loc).toString();
+          continue;
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          throw StateError('Download failed (HTTP ${res.statusCode})');
+        }
+        activeResponse = res;
+        break;
+      }
+      if (activeResponse == null) {
+        throw StateError('Too many redirects downloading Windows update');
+      }
+
+      final total = activeResponse.contentLength > 0
+          ? activeResponse.contentLength
+          : asset.sizeBytes;
+      var downloaded = 0;
+      final sink = zipFile.openWrite();
+      await for (final chunk in activeResponse) {
+        sink.add(chunk);
+        downloaded += chunk.length;
+        if (total > 0 && onProgress != null) {
+          onProgress((downloaded / total).clamp(0.0, 1.0));
+        }
+      }
+      await sink.flush();
+      await sink.close();
+    } finally {
+      client.close(force: true);
+    }
+
+    final expected = AppUpdatePolicy.normalizeSha256Digest(asset.sha256Digest);
+    if (expected != null) {
+      final digest = await sha256.bind(zipFile.openRead()).first;
+      final actual = digest.toString().toLowerCase();
+      if (actual != expected) {
+        throw StateError('SHA-256 mismatch (expected $expected, got $actual)');
+      }
+    }
+
+    await extractDir.create(recursive: true);
+    final expandRes = await Process.run('powershell', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      "Expand-Archive -LiteralPath '${zipFile.path.replaceAll("'", "''")}' -DestinationPath '${extractDir.path.replaceAll("'", "''")}' -Force",
+    ]);
+    if (expandRes.exitCode != 0) {
+      throw StateError('Failed to extract update zip: ${expandRes.stderr}');
+    }
+
+    final exePath = Platform.resolvedExecutable;
+    final exeDir = p.dirname(exePath);
+    final exeName = p.basename(exePath);
+    final scriptFile = File(p.join(updateDir.path, 'apply_update.ps1'));
+    await scriptFile.writeAsString('''
+param()
+\$pidToWait = $pid
+for (\$i = 0; \$i -lt 40; \$i++) {
+  if (-not (Get-Process -Id \$pidToWait -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 250
+}
+Copy-Item -Path "${extractDir.path}\\*" -Destination "$exeDir" -Recurse -Force
+Start-Process -FilePath "${p.join(exeDir, exeName)}"
+''');
+
+    await onBeforeExit();
+    await Process.start(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptFile.path],
+      mode: ProcessStartMode.detached,
+    );
+    exit(0);
+  }
+
+  Future<void> downloadAndInstallAndroidRelease(
+    ReleaseAssetInfo asset, {
+    void Function(double progress)? onProgress,
+  }) async {
+    final canInstall =
+        await _updaterChannel.invokeMethod<bool>('canInstallPackages') ?? false;
+    if (!canInstall) {
+      await _updaterChannel.invokeMethod<void>('openInstallPermissionSettings');
+      throw StateError(
+        'Please allow "Install unknown apps" for SingBox UI, then tap Install again.',
+      );
+    }
+
+    StreamSubscription<dynamic>? sub;
+    if (onProgress != null) {
+      sub = _updaterEvents.receiveBroadcastStream().listen((event) {
+        if (event is Map && event['type'] == 'progress') {
+          final done = (event['downloaded'] as num?)?.toDouble() ?? 0;
+          final total = (event['total'] as num?)?.toDouble() ?? 0;
+          if (total > 0) {
+            onProgress((done / total).clamp(0.0, 1.0));
+          }
+        }
+      });
+    }
+    try {
+      await _updaterChannel.invokeMethod<bool>('downloadAndInstallApk', {
+        'url': asset.downloadUrl,
+        'fileName': asset.name,
+        'sha256': asset.sha256Digest,
+      });
+    } finally {
+      await sub?.cancel();
+    }
+  }
+
   Future<void> relaunchCurrentApp() async {
     if (!Platform.isWindows) return;
     final exe = Platform.resolvedExecutable;
@@ -313,17 +487,5 @@ class SelfUpdateService {
       );
       exit(0);
     }
-  }
-
-  static int _compareSemver(String a, String b) {
-    final pa = a.split('+').first.split('-').first.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-    final pb = b.split('+').first.split('-').first.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-    final len = pa.length > pb.length ? pa.length : pb.length;
-    for (var i = 0; i < len; i++) {
-      final va = i < pa.length ? pa[i] : 0;
-      final vb = i < pb.length ? pb[i] : 0;
-      if (va != vb) return va.compareTo(vb);
-    }
-    return 0;
   }
 }

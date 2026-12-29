@@ -1,0 +1,10 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "sin-box-ui-analytics",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "vars": {
+    "POSTHOG_BASE_URL": "https://posthog-web-analytics-154630058653.us-central1.run.app",
+    "POSTHOG_APP_ID": "sin-box-ui"
+  }
+}

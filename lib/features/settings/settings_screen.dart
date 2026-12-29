@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/config/app_build_info.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
+import '../analytics/widgets/survey_widget.dart';
 import '../state/app_providers.dart';
 import 'models/app_settings.dart';
 
@@ -244,6 +245,29 @@ class SettingsScreen extends ConsumerWidget {
                   onChanged: (v) => notifier.update(settings.copyWith(enableIpv6: v)),
                 ),
                 const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.analytics_outlined),
+                  title: Text(
+                    s.isZh ? '匿名使用统计 (PostHog)' : 'Anonymous Analytics (PostHog)',
+                  ),
+                  subtitle: Text(
+                    s.isZh ? '不含节点信息与隐私数据，可随时关闭' : 'No proxy secrets collected',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  value: settings.analyticsEnabled,
+                  onChanged: (v) =>
+                      notifier.update(settings.copyWith(analyticsEnabled: v)),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.feedback_outlined),
+                  title: Text(
+                    s.isZh ? '功能需求与反馈 (Survey)' : 'Feature Requests & Survey',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => showSurveyFeedbackDialog(context, ref),
+                ),
+                const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.subject_rounded),
                   title: Text(s.logLevel),
@@ -365,18 +389,45 @@ class SettingsScreen extends ConsumerWidget {
                           ),
                         ),
                       ],
+                      if (updateState.result!.releaseNotes != null &&
+                          updateState.result!.releaseNotes!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          updateState.result!.releaseNotes!.trim(),
+                          maxLines: 5,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                        ),
+                      ],
+                      if (updateState.downloadProgress != null) ...[
+                        const SizedBox(height: 10),
+                        LinearProgressIndicator(value: updateState.downloadProgress),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${(updateState.downloadProgress! * 100).toStringAsFixed(0)}%',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontFamily: AppTheme.monoFont,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       Wrap(
                         spacing: 8,
                         children: [
-                          if (updateState.result!.isGitRepo)
+                          if (updateState.result!.isGitRepo ||
+                              updateState.result!.selectedAsset != null)
                             FilledButton.icon(
                               onPressed: (updateState.updating ||
                                       updateState.result!.hasUncommittedChanges)
                                   ? null
                                   : () => updateNotifier.applyAndRestart(),
                               icon: const Icon(Icons.download_rounded, size: 18),
-                              label: Text(s.updateAndRestart),
+                              label: Text(
+                                updateState.result!.isGitRepo
+                                    ? s.updateAndRestart
+                                    : (s.isZh ? '下载并安装更新' : 'Download & Install'),
+                              ),
                             ),
                           if (updateState.result!.downloadUrl != null)
                             OutlinedButton.icon(
@@ -415,7 +466,15 @@ class SettingsScreen extends ConsumerWidget {
             child: Column(
               children: [
                 ListTile(
-                  leading: const Icon(Icons.info_outline_rounded),
+                  leading: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.asset(
+                      'assets/images/app_icon.png',
+                      width: 34,
+                      height: 34,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
                   title: const Text(AppBuildInfo.appName),
                   subtitle: Text(
                     'v${AppBuildInfo.appVersion} · ${AppBuildInfo.githubRepoUrl}',

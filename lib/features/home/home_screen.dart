@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../analytics/widgets/survey_widget.dart';
 import '../core/services/core_engine.dart';
 import '../settings/models/app_settings.dart';
 import '../state/app_providers.dart';
@@ -50,6 +51,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final activeProfile = profiles.activeProfile;
     final activeNode = activeProfile?.selectedNode;
     final conn = ref.watch(connectionProvider);
+    final updateState = ref.watch(updateProvider);
+    final surveyState = ref.watch(surveyProvider);
     final cs = Theme.of(context).colorScheme;
 
     final isConnected = conn.isConnected;
@@ -76,6 +79,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       appBar: AppBar(
         title: const Text('SingBox UI'),
         actions: [
+          IconButton(
+            tooltip: s.isZh ? '反馈 / Survey' : 'Feedback / Survey',
+            icon: const Icon(Icons.feedback_outlined),
+            onPressed: () => showSurveyFeedbackDialog(context, ref),
+          ),
           if (MediaQuery.sizeOf(context).width < 840) ...[
             IconButton(
               tooltip: s.navProxies,
@@ -116,6 +124,58 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // Update Available Banner (dismissible)
+                  if ((updateState.result?.hasUpdate ?? false) &&
+                      !updateState.bannerDismissed) ...[
+                    Card(
+                      color: AppTheme.primaryEmerald.withValues(alpha: 0.14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: BorderSide(
+                          color: AppTheme.primaryEmerald.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.system_update_rounded,
+                              color: AppTheme.primaryEmerald,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                '${s.updateAvailable}: ${updateState.result!.remoteVersion}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  ref.read(navIndexProvider.notifier).state = 6,
+                              child: Text(s.navSettings),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () => ref
+                                  .read(updateProvider.notifier)
+                                  .dismissBanner(),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+
                   // Active Profile Banner
                   Card(
                     child: InkWell(
@@ -473,6 +533,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       );
                     },
                   ),
+
+                  // PostHog-style Survey popover card when an active remote survey exists
+                  if (surveyState.activeSurvey != null &&
+                      !surveyState.dismissed) ...[
+                    const SizedBox(height: 20),
+                    SurveyPopoverCard(
+                      survey: surveyState.activeSurvey!,
+                      onDismiss: () =>
+                          ref.read(surveyProvider.notifier).dismissActive(),
+                    ),
+                  ],
                 ],
               ),
             ),

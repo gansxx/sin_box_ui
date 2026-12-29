@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -37,9 +39,14 @@ class SingBoxApp extends ConsumerWidget {
   }
 }
 
-class _MainShell extends ConsumerWidget {
+class _MainShell extends ConsumerStatefulWidget {
   const _MainShell();
 
+  @override
+  ConsumerState<_MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends ConsumerState<_MainShell> {
   static const List<Widget> _pages = [
     HomeScreen(), // 0
     ProfilesScreen(), // 1
@@ -50,12 +57,53 @@ class _MainShell extends ConsumerWidget {
     SettingsScreen(), // 6
   ];
 
-  // Mobile bottom NavigationBar exposes 5 primary destinations.
-  // Proxies (2) and Logs (5) are accessible directly from Home AppBar quick buttons.
+  static const List<String> _routeNames = [
+    'home',
+    'groups',
+    'proxies',
+    'routing',
+    'ip_check',
+    'logs',
+    'settings',
+  ];
+
   static const List<int> _mobilePageIndices = [0, 1, 3, 4, 6];
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(ref.read(updateProvider.notifier).checkOnStartup());
+      unawaited(ref.read(surveyProvider.notifier).loadActiveSurveys());
+      if (ref.read(settingsProvider).analyticsEnabled) {
+        unawaited(
+          ref.read(analyticsClientProvider).capture(
+                '\$app_opened',
+                currentUrl: 'app://${AppBuildInfo.posthogAppId}/home',
+              ),
+        );
+      }
+    });
+  }
+
+  void _selectTab(int i) {
+    ref.read(navIndexProvider.notifier).state = i;
+    if (ref.read(settingsProvider).analyticsEnabled &&
+        i >= 0 &&
+        i < _routeNames.length) {
+      unawaited(
+        ref.read(analyticsClientProvider).capture(
+              '\$pageview',
+              currentUrl: 'app://${AppBuildInfo.posthogAppId}/${_routeNames[i]}',
+              properties: {'screen': _routeNames[i]},
+            ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final index = ref.watch(navIndexProvider);
     final locale = ref.watch(settingsProvider.select((s) => s.locale));
     final hasUpdate =
@@ -83,33 +131,28 @@ class _MainShell extends ConsumerWidget {
               decoration: BoxDecoration(
                 color: cs.surface,
                 border: Border(
-                  right: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.4)),
+                  right:
+                      BorderSide(color: cs.outlineVariant.withValues(alpha: 0.4)),
                 ),
               ),
               child: NavigationRail(
                 extended: MediaQuery.sizeOf(context).width >= 1060,
                 backgroundColor: Colors.transparent,
                 selectedIndex: index,
-                onDestinationSelected: (i) =>
-                    ref.read(navIndexProvider.notifier).state = i,
+                onDestinationSelected: _selectTab,
                 leading: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [AppTheme.primaryIndigo, AppTheme.primaryEmerald],
-                          ),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(
-                          Icons.shield_rounded,
-                          color: Colors.white,
-                          size: 20,
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.asset(
+                          'assets/images/app_icon.png',
+                          width: 36,
+                          height: 36,
+                          fit: BoxFit.cover,
                         ),
                       ),
                       if (MediaQuery.sizeOf(context).width >= 1060) ...[
@@ -178,8 +221,7 @@ class _MainShell extends ConsumerWidget {
       body: IndexedStack(index: index, children: _pages),
       bottomNavigationBar: NavigationBar(
         selectedIndex: mobileSelected >= 0 ? mobileSelected : 0,
-        onDestinationSelected: (i) =>
-            ref.read(navIndexProvider.notifier).state = _mobilePageIndices[i],
+        onDestinationSelected: (i) => _selectTab(_mobilePageIndices[i]),
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.bolt_outlined),
