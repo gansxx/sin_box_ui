@@ -128,7 +128,14 @@ class ProxyProfile {
     this.downloadBytes,
     this.totalBytes,
     this.expireTimestamp,
+    this.autoFailover = false,
+    this.failoverUrl = defaultFailoverUrl,
+    this.failoverIntervalSec = 180,
+    this.failoverToleranceMs = 50,
+    this.interruptExistingConnections = true,
   });
+
+  static const String defaultFailoverUrl = 'https://www.gstatic.com/generate_204';
 
   final String id;
   final String name;
@@ -140,6 +147,14 @@ class ProxyProfile {
   final int? downloadBytes;
   final int? totalBytes;
   final int? expireTimestamp;
+
+  /// Opt-in automatic failover (sing-box `urltest`). Defaults to `false` so
+  /// users must explicitly enable it per subscription group.
+  final bool autoFailover;
+  final String failoverUrl;
+  final int failoverIntervalSec;
+  final int failoverToleranceMs;
+  final bool interruptExistingConnections;
 
   ProxyNode? get selectedNode {
     if (nodes.isEmpty) return null;
@@ -163,6 +178,11 @@ class ProxyProfile {
     int? downloadBytes,
     int? totalBytes,
     int? expireTimestamp,
+    bool? autoFailover,
+    String? failoverUrl,
+    int? failoverIntervalSec,
+    int? failoverToleranceMs,
+    bool? interruptExistingConnections,
   }) {
     return ProxyProfile(
       id: id ?? this.id,
@@ -175,6 +195,12 @@ class ProxyProfile {
       downloadBytes: downloadBytes ?? this.downloadBytes,
       totalBytes: totalBytes ?? this.totalBytes,
       expireTimestamp: expireTimestamp ?? this.expireTimestamp,
+      autoFailover: autoFailover ?? this.autoFailover,
+      failoverUrl: failoverUrl ?? this.failoverUrl,
+      failoverIntervalSec: failoverIntervalSec ?? this.failoverIntervalSec,
+      failoverToleranceMs: failoverToleranceMs ?? this.failoverToleranceMs,
+      interruptExistingConnections:
+          interruptExistingConnections ?? this.interruptExistingConnections,
     );
   }
 
@@ -189,6 +215,11 @@ class ProxyProfile {
         'downloadBytes': downloadBytes,
         'totalBytes': totalBytes,
         'expireTimestamp': expireTimestamp,
+        'autoFailover': autoFailover,
+        'failoverUrl': failoverUrl,
+        'failoverIntervalSec': failoverIntervalSec,
+        'failoverToleranceMs': failoverToleranceMs,
+        'interruptExistingConnections': interruptExistingConnections,
       };
 
   factory ProxyProfile.fromJson(Map<String, dynamic> json) {
@@ -209,6 +240,16 @@ class ProxyProfile {
       downloadBytes: (json['downloadBytes'] as num?)?.toInt(),
       totalBytes: (json['totalBytes'] as num?)?.toInt(),
       expireTimestamp: (json['expireTimestamp'] as num?)?.toInt(),
+      autoFailover: json['autoFailover'] as bool? ?? false,
+      failoverUrl: (json['failoverUrl'] as String?)?.trim().isNotEmpty == true
+          ? (json['failoverUrl'] as String).trim()
+          : defaultFailoverUrl,
+      failoverIntervalSec:
+          ((json['failoverIntervalSec'] as num?)?.toInt() ?? 180).clamp(10, 3600),
+      failoverToleranceMs:
+          ((json['failoverToleranceMs'] as num?)?.toInt() ?? 50).clamp(0, 5000),
+      interruptExistingConnections:
+          json['interruptExistingConnections'] as bool? ?? true,
     );
   }
 }

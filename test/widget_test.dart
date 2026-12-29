@@ -55,8 +55,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('renders desktop NavigationRail and switches tabs cleanly', (tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
+  testWidgets('desktop NavigationRail switches across Groups, Routing, IP Check, and Settings',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -72,21 +73,31 @@ void main() {
     expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.text('SingBox UI'), findsWidgets);
 
-    await tester.tap(find.text('配置'));
+    await tester.tap(find.text('订阅组'));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('配置与订阅'), findsOneWidget);
+    expect(find.text('订阅组管理'), findsOneWidget);
+
+    await tester.tap(find.text('路由'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('路由规则 (Route Rules)'), findsOneWidget);
+    expect(find.text('Bypass LAN / Private IPs'), findsOneWidget);
+
+    await tester.tap(find.text('IP检测'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('IP 质量与连通性检测'), findsOneWidget);
+    expect(find.text('开始检测'), findsWidgets);
 
     await tester.tap(find.text('设置'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('通用'), findsOneWidget);
 
-    // Scroll Settings list to reveal Self-Update section.
     await tester.drag(find.byType(ListView).last, const Offset(0, -600));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('检查更新'), findsOneWidget);
   });
 
-  testWidgets('renders mobile NavigationBar on narrow viewport', (tester) async {
+  testWidgets('renders mobile NavigationBar with Routing and IP Check tabs',
+      (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -101,5 +112,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.text('路由'), findsOneWidget);
+    expect(find.descendant(of: find.byType(NavigationBar), matching: find.text('IP检测')), findsOneWidget);
   });
 }

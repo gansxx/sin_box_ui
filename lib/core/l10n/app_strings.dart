@@ -10,8 +10,10 @@ class AppStrings {
 
   // Navigation
   String get navHome => isZh ? '首页' : 'Home';
-  String get navProfiles => isZh ? '配置' : 'Profiles';
+  String get navProfiles => isZh ? '订阅组' : 'Groups';
   String get navProxies => isZh ? '节点' : 'Proxies';
+  String get navRouting => isZh ? '路由' : 'Routing';
+  String get navIpCheck => isZh ? 'IP检测' : 'IP Check';
   String get navLogs => isZh ? '日志' : 'Logs';
   String get navSettings => isZh ? '设置' : 'Settings';
 
@@ -24,7 +26,7 @@ class AppStrings {
 
   String get tapToConnect => isZh ? '点击连接' : 'Tap to connect';
   String get tapToDisconnect => isZh ? '点击断开' : 'Tap to disconnect';
-  String get noProfileSelected => isZh ? '尚未选择配置' : 'No active profile';
+  String get noProfileSelected => isZh ? '尚未选择订阅组' : 'No active group';
   String get addProfileHint =>
       isZh ? '导入节点链接或订阅地址开始使用' : 'Import a node link or subscription URL';
   String get importNow => isZh ? '立即导入' : 'Import';
@@ -49,25 +51,43 @@ class AppStrings {
   String get exitIp => isZh ? '出口 IP' : 'Exit IP';
   String get test => isZh ? '测速' : 'Test';
   String get verifyIp => isZh ? '检测 IP' : 'Check IP';
+  String get viewDetails => isZh ? '详细检测' : 'Details';
   String get notTested => isZh ? '未测试' : '--';
 
-  // Profiles
-  String get profilesTitle => isZh ? '配置与订阅' : 'Profiles';
+  // Subscription Groups (Profiles)
+  String get profilesTitle => isZh ? '订阅组管理' : 'Subscription Groups';
   String get importFromClipboard => isZh ? '剪贴板导入' : 'Clipboard';
-  String get addProfile => isZh ? '添加配置' : 'Add Profile';
-  String get profileName => isZh ? '配置名称（可选）' : 'Profile Name (optional)';
+  String get addProfile => isZh ? '新建订阅组' : 'New Group';
+  String get addNodeToGroup => isZh ? '添加节点' : 'Add Node';
+  String get profileName => isZh ? '订阅组名称（可选）' : 'Group Name (optional)';
   String get profileInputHint => isZh
       ? '粘贴 vless:// / vmess:// / trojan:// / ss:// / hy2:// / tuic:// 链接、订阅 URL 或 sing-box JSON'
       : 'Paste proxy URI(s), subscription URL, or sing-box JSON';
   String get save => isZh ? '保存' : 'Save';
   String get cancel => isZh ? '取消' : 'Cancel';
   String get delete => isZh ? '删除' : 'Delete';
+  String get edit => isZh ? '编辑' : 'Edit';
   String get refresh => isZh ? '更新订阅' : 'Update';
   String get shareQr => isZh ? '二维码' : 'QR Code';
   String get viewConfig => isZh ? '查看 JSON' : 'View JSON';
   String get copied => isZh ? '已复制' : 'Copied';
   String get nodesCount => isZh ? '个节点' : 'nodes';
-  String get emptyProfiles => isZh ? '暂无配置，点击右上角导入' : 'No profiles yet. Tap + to import.';
+  String get emptyProfiles =>
+      isZh ? '暂无订阅组，点击右上角导入' : 'No subscription groups yet. Tap + to import.';
+  String get autoFailoverTitle =>
+      isZh ? '自动故障转移 (urltest)' : 'Auto-Failover (urltest)';
+  String get autoFailoverSubtitle => isZh
+      ? '手动开启：组内节点不可用时自动切换至其他健康节点'
+      : 'Opt-in: auto-route to a healthy node when current node fails';
+  String get failoverSettings => isZh ? '故障转移参数' : 'Failover Settings';
+  String get failoverInterval => isZh ? '检测间隔 (秒)' : 'Check Interval (s)';
+  String get failoverTolerance => isZh ? '切换容差 (ms)' : 'Tolerance (ms)';
+  String get failoverUrl => isZh ? '测活 URL' : 'Probe URL';
+  String get interruptConnections =>
+      isZh ? '切换时中断旧连接' : 'Interrupt existing connections on switch';
+  String get autoModeActive => isZh ? '自动故障转移运行中' : 'Auto-Failover Active';
+  String get autoCurrentNode => isZh ? '当前自动选中' : 'Auto-selected';
+  String get switchBackAuto => isZh ? '恢复自动' : 'Back to Auto';
 
   // Proxies
   String get proxiesTitle => isZh ? '节点列表' : 'Proxies';
@@ -75,6 +95,47 @@ class AppStrings {
   String get sortByLatency => isZh ? '按延迟排序' : 'Sort by Delay';
   String get activeNode => isZh ? '当前节点' : 'Active';
   String get timeout => isZh ? '超时' : 'Timeout';
+
+  // Route Rules
+  String get routingTitle => isZh ? '路由规则 (Route Rules)' : 'Route Rules';
+  String get addRule => isZh ? '新增规则' : 'Add Rule';
+  String get editRule => isZh ? '编辑规则' : 'Edit Rule';
+  String get presets => isZh ? '预设模板' : 'Presets';
+  String get ruleName => isZh ? '规则名称' : 'Rule Name';
+  String get matchType => isZh ? '匹配类型' : 'Match Type';
+  String get matchValues =>
+      isZh ? '匹配值（每行一个或逗号分隔）' : 'Values (one per line or comma-separated)';
+  String get ruleAction => isZh ? '动作 / 出口' : 'Action / Outbound';
+  String get targetGroup => isZh ? '目标订阅组' : 'Target Group';
+  String get ruleSetUrl => isZh ? '远程规则集 URL (.srs)' : 'Remote Rule-Set URL (.srs)';
+  String get ruleRemark => isZh ? '备注（可选）' : 'Remark (optional)';
+  String get applyReload => isZh ? '应用并重载' : 'Apply & Reload';
+  String get ruleAppliedBanner => isZh
+      ? '当前已连接，修改规则或故障转移设置后点击右侧按钮生效'
+      : 'Connected — click Apply & Reload to activate rule changes';
+  String get emptyRules =>
+      isZh ? '暂无自定义规则，可点击右上角新增或从预设导入' : 'No custom rules. Add one or pick a preset.';
+  String get reorderHint => isZh
+      ? '按顺序自上而下匹配，命中即停止。拖动左侧手柄调整优先级。'
+      : 'Rules evaluate top-to-bottom (first match wins). Drag handles to reorder.';
+
+  // IP Check
+  String get ipCheckTitle => isZh ? 'IP 质量与连通性检测' : 'IP Check & Intelligence';
+  String get ipModeProxy => isZh ? '通过代理' : 'Via Proxy';
+  String get ipModeDirect => isZh ? '本机直连' : 'Direct';
+  String get ipModeCustom => isZh ? '指定 IP' : 'Custom IP';
+  String get startCheck => isZh ? '开始检测' : 'Run Check';
+  String get checking => isZh ? '正在多源检测...' : 'Checking sources...';
+  String get customIpHint => isZh ? '输入 IPv4 或 IPv6 地址' : 'Enter IPv4 or IPv6 address';
+  String get riskScore => isZh ? '综合风险分' : 'Composite Risk';
+  String get nativeIp => isZh ? '原生 IP' : 'Native IP';
+  String get broadcastIp => isZh ? '广播 IP' : 'Broadcast IP';
+  String get reachabilityTitle => isZh ? '常用服务连通性' : 'Service Reachability';
+  String get dataSourcesTitle => isZh ? '多源检测明细' : 'Data Source Comparison';
+  String get directVsProxy => isZh ? '直连 vs 代理对比' : 'Direct vs Proxy';
+  String get ipCheckIdle => isZh
+      ? '将并发查询 IPPure、proxycheck.io、ipquery.io、ipwho.is、ip.guide、ip-api.com 与 Cloudflare Trace'
+      : 'Queries IPPure, proxycheck.io, ipquery.io, ipwho.is, ip.guide, ip-api.com & Cloudflare Trace in parallel';
 
   // Logs
   String get logsTitle => isZh ? '日志与诊断' : 'Logs & Diagnostics';

@@ -5,9 +5,11 @@ import 'core/config/app_build_info.dart';
 import 'core/l10n/app_strings.dart';
 import 'core/theme/app_theme.dart';
 import 'features/home/home_screen.dart';
+import 'features/ip_check/ip_check_screen.dart';
 import 'features/logs/logs_screen.dart';
 import 'features/profile/profiles_screen.dart';
 import 'features/proxies/proxies_screen.dart';
+import 'features/routing/route_rules_screen.dart';
 import 'features/settings/models/app_settings.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/state/app_providers.dart';
@@ -39,12 +41,18 @@ class _MainShell extends ConsumerWidget {
   const _MainShell();
 
   static const List<Widget> _pages = [
-    HomeScreen(),
-    ProfilesScreen(),
-    ProxiesScreen(),
-    LogsScreen(),
-    SettingsScreen(),
+    HomeScreen(), // 0
+    ProfilesScreen(), // 1
+    ProxiesScreen(), // 2
+    RouteRulesScreen(), // 3
+    IpCheckScreen(), // 4
+    LogsScreen(), // 5
+    SettingsScreen(), // 6
   ];
+
+  // Mobile bottom NavigationBar exposes 5 primary destinations.
+  // Proxies (2) and Logs (5) are accessible directly from Home AppBar quick buttons.
+  static const List<int> _mobilePageIndices = [0, 1, 3, 4, 6];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -135,6 +143,16 @@ class _MainShell extends ConsumerWidget {
                     label: Text(s.navProxies),
                   ),
                   NavigationRailDestination(
+                    icon: const Icon(Icons.alt_route_outlined),
+                    selectedIcon: const Icon(Icons.alt_route_rounded),
+                    label: Text(s.navRouting),
+                  ),
+                  NavigationRailDestination(
+                    icon: const Icon(Icons.travel_explore_outlined),
+                    selectedIcon: const Icon(Icons.travel_explore_rounded),
+                    label: Text(s.navIpCheck),
+                  ),
+                  NavigationRailDestination(
                     icon: const Icon(Icons.terminal_outlined),
                     selectedIcon: const Icon(Icons.terminal_rounded),
                     label: Text(s.navLogs),
@@ -155,12 +173,13 @@ class _MainShell extends ConsumerWidget {
       );
     }
 
+    final mobileSelected = _mobilePageIndices.indexOf(index);
     return Scaffold(
       body: IndexedStack(index: index, children: _pages),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: index,
+        selectedIndex: mobileSelected >= 0 ? mobileSelected : 0,
         onDestinationSelected: (i) =>
-            ref.read(navIndexProvider.notifier).state = i,
+            ref.read(navIndexProvider.notifier).state = _mobilePageIndices[i],
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.bolt_outlined),
@@ -173,14 +192,14 @@ class _MainShell extends ConsumerWidget {
             label: s.navProfiles,
           ),
           NavigationDestination(
-            icon: const Icon(Icons.public_outlined),
-            selectedIcon: const Icon(Icons.public_rounded),
-            label: s.navProxies,
+            icon: const Icon(Icons.alt_route_outlined),
+            selectedIcon: const Icon(Icons.alt_route_rounded),
+            label: s.navRouting,
           ),
           NavigationDestination(
-            icon: const Icon(Icons.terminal_outlined),
-            selectedIcon: const Icon(Icons.terminal_rounded),
-            label: s.navLogs,
+            icon: const Icon(Icons.travel_explore_outlined),
+            selectedIcon: const Icon(Icons.travel_explore_rounded),
+            label: s.navIpCheck,
           ),
           NavigationDestination(
             icon: settingsIcon(false),

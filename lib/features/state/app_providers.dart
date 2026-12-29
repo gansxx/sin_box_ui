@@ -9,8 +9,11 @@ import '../../core/config/app_build_info.dart';
 import '../config/services/singbox_config_generator.dart';
 import '../core/services/clash_api_client.dart';
 import '../core/services/core_engine.dart';
+import '../ip_check/models/ip_check_models.dart';
+import '../ip_check/services/ip_check_service.dart';
 import '../profile/models/proxy_node.dart';
 import '../profile/services/uri_parser.dart';
+import '../routing/models/route_rule.dart';
 import '../settings/models/app_settings.dart';
 import '../update/services/self_update_service.dart';
 
@@ -25,11 +28,15 @@ final coreEngineProvider = Provider<CoreEngine>((ref) {
   return engine;
 });
 
-// Active bottom/rail navigation tab
+// Active navigation tab index (matches _MainShell._pages)
+// 0: Home, 1: Groups, 2: Proxies, 3: Routing, 4: IP Check, 5: Logs, 6: Settings
 final navIndexProvider = StateProvider<int>((ref) => 0);
 
+// Tracks whether route rules or group failover changed while connected
+final configDirtyProvider = StateProvider<bool>((ref) => false);
+
 // ---------------------------------------------------------------------------
-// Settings Provider
+// Settings Provider (includes Route Rules)
 // ---------------------------------------------------------------------------
 class SettingsNotifier extends StateNotifier<AppSettings> {
   SettingsNotifier() : super(AppSettings.defaults()) {
@@ -56,6 +63,38 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
       await prefs.setString(_settingsKey, jsonEncode(next.toJson()));
     } catch (_) {}
   }
+
+  Future<void> addRouteRule(RouteRule rule) async {
+    await update(state.copyWith(routeRules: [...state.routeRules, rule]));
+  }
+
+  Future<void> updateRouteRule(RouteRule rule) async {
+    final next = state.routeRules
+        .map((r) => r.id == rule.id ? rule : r)
+        .toList();
+    await update(state.copyWith(routeRules: next));
+  }
+
+  Future<void> toggleRouteRule(String ruleId, bool enabled) async {
+    final next = state.routeRules
+        .map((r) => r.id == ruleId ? r.copyWith(enabled: enabled) : r)
+        .toList();
+    await update(state.copyWith(routeRules: next));
+  }
+
+  Future<void> deleteRouteRule(String ruleId) async {
+    final next = state.routeRules.where((r) => r.id != ruleId).toList();
+    await update(state.copyWith(routeRules: next));
+  }
+
+  Future<void> reorderRouteRules(int oldIndex, int newIndex) async {
+    final list = [...state.routeRules];
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    final item = list.removeAt(oldIndex);
+    list.insert(newIndex.clamp(0, list.length), item);
+    await update(state.copyWith(routeRules: list));
+  }
 }
 
 final settingsProvider =
@@ -64,7 +103,7 @@ final settingsProvider =
 });
 
 // ---------------------------------------------------------------------------
-// Profiles Provider
+// Subscription Groups (Profiles) Provider
 // ---------------------------------------------------------------------------
 class ProfilesState {
   const ProfilesState({
@@ -95,7 +134,8 @@ class ProfilesState {
   }) {
     return ProfilesState(
       profiles: profiles ?? this.profiles,
-      activeProfileId: clearActive ? null : (activeProfileId ?? this.activeProfileId),
+      activeProfileId:
+          clearActive ? null : (activeProfileId ?? this.activeProfileId),
       busy: busy ?? this.busy,
     );
   }
@@ -120,7 +160,8 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
               .toList();
           state = ProfilesState(
             profiles: profiles,
-            activeProfileId: activeId ?? (profiles.isNotEmpty ? profiles.first.id : null),
+            activeProfileId:
+                activeId ?? (profiles.isNotEmpty ? profiles.first.id : null),
           );
         }
       }
@@ -142,7 +183,11 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
     } catch (_) {}
   }
 
-  Future<ProxyProfile> importInput(String rawInput, {String? customName}) async {
+  Future<ProxyProfile> importInput(
+    String rawInput, {
+    String? customName,
+    bool autoFailover = false,
+  }) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) {
       throw const FormatException('Input is empty');
@@ -152,21 +197,23 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
       ProxyProfile profile;
       if ((trimmed.startsWith('http://') || trimmed.startsWith('https://')) &&
           !trimmed.contains('\n')) {
-        profile = await ProxyUriParser.fetchSubscription(
+        profile = (await ProxyUriParser.fetchSubscription(
           trimmed,
           customName: customName,
-        );
+        ))
+            .copyWith(autoFailover: autoFailover);
       } else {
         final nodes = ProxyUriParser.parseInput(trimmed);
         final defaultName = customName?.trim().isNotEmpty == true
             ? customName!.trim()
-            : (nodes.length == 1 ? nodes.first.tag : 'Imported (${nodes.length})');
+            : (nodes.length == 1 ? nodes.first.tag : 'Group (${nodes.length})');
         profile = ProxyProfile(
           id: 'prof_${DateTime.now().microsecondsSinceEpoch}',
           name: defaultName,
           nodes: nodes,
           selectedNodeId: nodes.first.id,
           updatedAt: DateTime.now(),
+          autoFailover: autoFailover,
         );
       }
       final updated = [...state.profiles, profile];
@@ -183,6 +230,81 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
     }
   }
 
+  Future<void> addNodesToGroup(String profileId, String rawInput) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final parsed = ProxyUriParser.parseInput(rawInput);
+    final target = state.profiles[idx];
+    final existingTags = target.nodes.map((n) => n.tag).toSet();
+    final deduped = <ProxyNode>[];
+    for (final node in parsed) {
+      var tag = node.tag;
+      var suffix = 2;
+      while (existingTags.contains(tag)) {
+        tag = '${node.tag} ($suffix)';
+        suffix++;
+      }
+      existingTags.add(tag);
+      final ob = Map<String, dynamic>.from(node.outboundConfig)..['tag'] = tag;
+      deduped.add(node.copyWith(tag: tag, outboundConfig: ob));
+    }
+    final list = [...state.profiles];
+    list[idx] = target.copyWith(
+      nodes: [...target.nodes, ...deduped],
+      updatedAt: DateTime.now(),
+    );
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
+  Future<void> removeNodeFromGroup(String profileId, String nodeId) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final target = state.profiles[idx];
+    if (target.nodes.length <= 1) return;
+    final remaining = target.nodes.where((n) => n.id != nodeId).toList();
+    final nextSel = remaining.any((n) => n.id == target.selectedNodeId)
+        ? target.selectedNodeId
+        : remaining.first.id;
+    final list = [...state.profiles];
+    list[idx] = target.copyWith(
+      nodes: remaining,
+      selectedNodeId: nextSel,
+      updatedAt: DateTime.now(),
+    );
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
+  Future<void> toggleAutoFailover(String profileId, bool enabled) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final list = [...state.profiles];
+    list[idx] = list[idx].copyWith(autoFailover: enabled);
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
+  Future<void> updateFailoverConfig(
+    String profileId, {
+    String? url,
+    int? intervalSec,
+    int? toleranceMs,
+    bool? interruptExistingConnections,
+  }) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final list = [...state.profiles];
+    list[idx] = list[idx].copyWith(
+      failoverUrl: url,
+      failoverIntervalSec: intervalSec,
+      failoverToleranceMs: toleranceMs,
+      interruptExistingConnections: interruptExistingConnections,
+    );
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
   Future<void> refreshSubscription(String profileId) async {
     final idx = state.profiles.indexWhere((p) => p.id == profileId);
     if (idx < 0) return;
@@ -197,9 +319,12 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
       );
       final updatedProfile = target.copyWith(
         nodes: fetched.nodes,
-        selectedNodeId: fetched.nodes.any((n) => n.tag == target.selectedNode?.tag)
-            ? fetched.nodes.firstWhere((n) => n.tag == target.selectedNode?.tag).id
-            : fetched.nodes.first.id,
+        selectedNodeId:
+            fetched.nodes.any((n) => n.tag == target.selectedNode?.tag)
+                ? fetched.nodes
+                    .firstWhere((n) => n.tag == target.selectedNode?.tag)
+                    .id
+                : fetched.nodes.first.id,
         updatedAt: DateTime.now(),
         uploadBytes: fetched.uploadBytes,
         downloadBytes: fetched.downloadBytes,
@@ -231,7 +356,11 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
     await _persist();
   }
 
-  Future<void> updateNodeLatency(String profileId, String nodeId, int? latencyMs) async {
+  Future<void> updateNodeLatency(
+    String profileId,
+    String nodeId,
+    int? latencyMs,
+  ) async {
     final idx = state.profiles.indexWhere((p) => p.id == profileId);
     if (idx < 0) return;
     final profile = state.profiles[idx];
@@ -317,6 +446,8 @@ class ConnectionStateData {
     this.totalDown = 0,
     this.latencyMs,
     this.exitIp,
+    this.autoSelectedNodeTag,
+    this.proxySelectedTag,
     this.errorMessage,
     this.testingIp = false,
     this.testingDelay = false,
@@ -332,6 +463,8 @@ class ConnectionStateData {
   final int totalDown;
   final int? latencyMs;
   final String? exitIp;
+  final String? autoSelectedNodeTag;
+  final String? proxySelectedTag;
   final String? errorMessage;
   final bool testingIp;
   final bool testingDelay;
@@ -355,6 +488,10 @@ class ConnectionStateData {
     bool clearLatency = false,
     String? exitIp,
     bool clearExitIp = false,
+    String? autoSelectedNodeTag,
+    bool clearAutoSelected = false,
+    String? proxySelectedTag,
+    bool clearProxySelected = false,
     String? errorMessage,
     bool clearError = false,
     bool? testingIp,
@@ -371,6 +508,12 @@ class ConnectionStateData {
       totalDown: totalDown ?? this.totalDown,
       latencyMs: clearLatency ? null : (latencyMs ?? this.latencyMs),
       exitIp: clearExitIp ? null : (exitIp ?? this.exitIp),
+      autoSelectedNodeTag: clearAutoSelected
+          ? null
+          : (autoSelectedNodeTag ?? this.autoSelectedNodeTag),
+      proxySelectedTag: clearProxySelected
+          ? null
+          : (proxySelectedTag ?? this.proxySelectedTag),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       testingIp: testingIp ?? this.testingIp,
       testingDelay: testingDelay ?? this.testingDelay,
@@ -392,6 +535,7 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   StreamSubscription<NativeStatsEvent>? _nativeStatsSub;
   StreamSubscription<TrafficSample>? _trafficSub;
   Timer? _elapsedTimer;
+  Timer? _groupPollTimer;
   int _lastNativeTx = 0;
   int _lastNativeRx = 0;
 
@@ -413,6 +557,7 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
         elapsed: Duration.zero,
         clearError: true,
       );
+      _ref.read(configDirtyProvider.notifier).state = false;
       _startTimers();
     } else if (next == CoreConnectionState.disconnected) {
       _stopTimers();
@@ -421,6 +566,8 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
       state = state.copyWith(
         status: next,
         clearConnectedAt: true,
+        clearAutoSelected: true,
+        clearProxySelected: true,
         elapsed: Duration.zero,
         upSpeed: 0,
         downSpeed: 0,
@@ -435,7 +582,8 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   void _handleNativeStats(NativeStatsEvent evt) {
     if (!mounted || !state.isConnected) return;
     final upDelta = evt.txBytes >= _lastNativeTx ? evt.txBytes - _lastNativeTx : 0;
-    final downDelta = evt.rxBytes >= _lastNativeRx ? evt.rxBytes - _lastNativeRx : 0;
+    final downDelta =
+        evt.rxBytes >= _lastNativeRx ? evt.rxBytes - _lastNativeRx : 0;
     _lastNativeTx = evt.txBytes;
     _lastNativeRx = evt.rxBytes;
     state = state.copyWith(
@@ -459,7 +607,6 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
     _trafficSub = api.streamTraffic().listen(
       (sample) {
         if (!mounted || !state.isConnected) return;
-        // On Android VPN mode, prefer hev-socks5-tunnel stats if already flowing.
         if (Platform.isAndroid && _lastNativeRx > 0) return;
         state = state.copyWith(
           upSpeed: sample.up,
@@ -470,11 +617,38 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
       },
       onError: (_) {},
     );
+
+    // Poll Clash API to track which node `auto` (urltest) selected.
+    unawaited(_refreshAutoSelectedNode());
+    _groupPollTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(_refreshAutoSelectedNode()),
+    );
+  }
+
+  Future<void> _refreshAutoSelectedNode() async {
+    if (!mounted || !state.isConnected) return;
+    final profile = _ref.read(profilesProvider).activeProfile;
+    if (profile == null) return;
+    final api = ClashApiClient(port: _ref.read(settingsProvider).clashApiPort);
+    final proxyNow = await api.getSelectedProxyName('proxy');
+    String? autoNow;
+    if (profile.autoFailover) {
+      autoNow = await api.getSelectedProxyName('auto');
+    }
+    if (!mounted) return;
+    state = state.copyWith(
+      proxySelectedTag: proxyNow,
+      autoSelectedNodeTag: autoNow,
+      clearAutoSelected: !profile.autoFailover,
+    );
   }
 
   void _stopTimers() {
     _elapsedTimer?.cancel();
     _elapsedTimer = null;
+    _groupPollTimer?.cancel();
+    _groupPollTimer = null;
     _trafficSub?.cancel();
     _trafficSub = null;
   }
@@ -488,11 +662,12 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   }
 
   Future<void> connect() async {
-    final profile = _ref.read(profilesProvider).activeProfile;
+    final profilesState = _ref.read(profilesProvider);
+    final profile = profilesState.activeProfile;
     if (profile == null || profile.nodes.isEmpty) {
       state = state.copyWith(
         status: CoreConnectionState.error,
-        errorMessage: 'No active profile selected',
+        errorMessage: 'No active subscription group selected',
       );
       return;
     }
@@ -503,11 +678,14 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
       clearError: true,
       clearExitIp: true,
       clearLatency: true,
+      clearAutoSelected: true,
+      clearProxySelected: true,
     );
 
     try {
       final configJson = SingBoxConfigGenerator.generateJson(
         profile: profile,
+        allProfiles: profilesState.profiles,
         settings: settings,
         isAndroid: Platform.isAndroid,
       );
@@ -515,12 +693,21 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
             configJson: configJson,
             settings: settings,
           );
+      _ref.read(configDirtyProvider.notifier).state = false;
     } catch (e) {
       _ref.read(logsProvider.notifier).add('Connect failed: $e', level: 'error');
       state = state.copyWith(
         status: CoreConnectionState.error,
         errorMessage: e.toString(),
       );
+    }
+  }
+
+  Future<void> applyConfigChanges() async {
+    if (state.isConnected) {
+      await connect();
+    } else {
+      _ref.read(configDirtyProvider.notifier).state = false;
     }
   }
 
@@ -549,10 +736,23 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
       try {
         await ClashApiClient(port: settings.clashApiPort)
             .selectProxy('proxy', node.tag);
+        state = state.copyWith(proxySelectedTag: node.tag);
         _ref.read(logsProvider.notifier).add('Switched active node -> ${node.tag}');
       } catch (_) {
         await connect();
       }
+    }
+  }
+
+  Future<void> switchBackToAuto() async {
+    if (!state.isConnected) return;
+    final settings = _ref.read(settingsProvider);
+    try {
+      await ClashApiClient(port: settings.clashApiPort).selectProxy('proxy', 'auto');
+      await _refreshAutoSelectedNode();
+      _ref.read(logsProvider.notifier).add('Switched back to auto (urltest)');
+    } catch (_) {
+      await connect();
     }
   }
 
@@ -565,7 +765,11 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
       final settings = _ref.read(settingsProvider);
       int? delay;
       if (state.isConnected) {
-        delay = await ClashApiClient(port: settings.clashApiPort).testDelay(node.tag);
+        final targetTag =
+            (profile.autoFailover && state.autoSelectedNodeTag != null)
+                ? state.autoSelectedNodeTag!
+                : node.tag;
+        delay = await ClashApiClient(port: settings.clashApiPort).testDelay(targetTag);
         delay ??= (await ClashApiClient.verifyExitIp(settings.mixedPort)).latencyMs;
       }
       if (mounted) {
@@ -598,6 +802,7 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
           }
         }),
       );
+      await _refreshAutoSelectedNode();
     } finally {
       if (mounted) state = state.copyWith(testingDelay: false);
     }
@@ -616,7 +821,9 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
         testingIp: false,
       );
       if (result.error != null) {
-        _ref.read(logsProvider.notifier).add('IP check failed: ${result.error}', level: 'warn');
+        _ref
+            .read(logsProvider.notifier)
+            .add('IP check failed: ${result.error}', level: 'warn');
       } else if (result.ip != null) {
         _ref.read(logsProvider.notifier).add(
               'Verified exit IP: ${result.ip} (${result.latencyMs ?? '-'} ms)',
@@ -639,6 +846,80 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
 final connectionProvider =
     StateNotifierProvider<ConnectionNotifier, ConnectionStateData>((ref) {
   return ConnectionNotifier(ref);
+});
+
+// ---------------------------------------------------------------------------
+// IP Check Provider (Multi-Source Intelligence)
+// ---------------------------------------------------------------------------
+class IpCheckStateData {
+  const IpCheckStateData({
+    this.loading = false,
+    this.mode = IpCheckMode.proxy,
+    this.report,
+    this.error,
+  });
+
+  final bool loading;
+  final IpCheckMode mode;
+  final IpCheckReport? report;
+  final String? error;
+
+  IpCheckStateData copyWith({
+    bool? loading,
+    IpCheckMode? mode,
+    IpCheckReport? report,
+    String? error,
+    bool clearError = false,
+  }) {
+    return IpCheckStateData(
+      loading: loading ?? this.loading,
+      mode: mode ?? this.mode,
+      report: report ?? this.report,
+      error: clearError ? null : (error ?? this.error),
+    );
+  }
+}
+
+class IpCheckNotifier extends StateNotifier<IpCheckStateData> {
+  IpCheckNotifier(this._ref) : super(const IpCheckStateData());
+
+  final Ref _ref;
+  static const _service = IpCheckService();
+
+  void setMode(IpCheckMode mode) {
+    state = state.copyWith(mode: mode, clearError: true);
+  }
+
+  Future<void> runCheck({String? customIp}) async {
+    final mode = state.mode;
+    final conn = _ref.read(connectionProvider);
+    final settings = _ref.read(settingsProvider);
+    final useProxy = mode == IpCheckMode.proxy && conn.isConnected;
+
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      final report = await _service.runCheck(
+        useProxy: useProxy,
+        mixedPort: settings.mixedPort,
+        customIp: mode == IpCheckMode.custom ? customIp : null,
+      );
+      if (!mounted) return;
+      state = state.copyWith(loading: false, report: report);
+      if (useProxy && report.ipv4 != null) {
+        _ref.read(logsProvider.notifier).add(
+              'IP Check: ${report.ipv4} · ${report.displayLocation} · risk=${report.compositeRiskScore}/100 (${report.successSourceCount}/${report.sources.length} sources)',
+            );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(loading: false, error: e.toString());
+    }
+  }
+}
+
+final ipCheckProvider =
+    StateNotifierProvider<IpCheckNotifier, IpCheckStateData>((ref) {
+  return IpCheckNotifier(ref);
 });
 
 // ---------------------------------------------------------------------------

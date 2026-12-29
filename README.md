@@ -15,6 +15,9 @@ A Hiddify-inspired cross-platform `sing-box` client built with **Flutter** for *
 - **Android 原生 VPN 隧道**：
   - 内置 `SingBoxVpnService`（`FOREGROUND_SERVICE_SPECIAL_USE` 前台服务 + `addDisallowedApplication` 防回环），拉起 `libsingbox.so` 并通过 `hev-socks5-tunnel.aar` (`2.21.0`) 将 TUN 流量与 DNS 转发至本地 `sing-box`。
 - **Clash API 诊断**：节点延迟测速、节点热切换、路由模式热切换（规则/全局/直连）、实时日志筛选与导出、活跃连接监控、配置 JSON 预览。
+- **订阅组与可选自动故障转移 (`urltest`)**：每个配置均作为独立订阅组管理，支持向组内追加/删除节点。内置 **默认关闭、需手动开启** 的自动故障转移开关（基于 `sing-box` 原生 `urltest`），开启后可自定义测活 URL、检测间隔、切换容差及是否中断旧连接，节点不可用时自动切换至组内其他健康节点。
+- **可视化路由规则 (`Route Rules`)**：支持按顺序拖拽排序、启停开关、预设模板（绕过局域网、拦截 QUIC、常用国内域名直连、AI/开发服务代理、常见广告拦截、远程 `.srs` 规则集），支持 `domain_suffix` / `domain` / `domain_keyword` / `ip_cidr` / `port` / `protocol` / `process_name` / `ip_is_private` / `rule_set` 与 `proxy` / `direct` / `reject` / 指定订阅组出口。
+- **多源 IP 质量与连通性检测**：免 API Key 并发查询 `Cloudflare Trace`、`IPPure`、`proxycheck.io v2`、`ipquery.io`、`ipwho.is`、`ip.guide`、`ip-api.com` 与 6 大常用服务探针，输出直连 vs 代理对比、住宅/机房与原生/广播判定及 0–100 综合风险分。详见调研报告 [docs/ip_check_research.md](docs/ip_check_research.md)。
 - **GitHub 自更新**：
   - 源码/Git 仓库运行时自动检查 `origin/<branch>` 提交差异并展示待更新 commits；若存在未提交修改会阻止覆盖，支持安全的 `git pull --ff-only` 后重启。
   - 打包发行版自动查询 GitHub Releases API（`gansxx/sin_box_ui`），展示更新说明与对应平台下载链接。

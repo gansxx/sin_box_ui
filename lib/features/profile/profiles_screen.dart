@@ -56,6 +56,7 @@ class ProfilesScreen extends ConsumerWidget {
   ) async {
     final nameCtrl = TextEditingController();
     final inputCtrl = TextEditingController();
+    var autoFailover = false;
     String? errorText;
 
     await showDialog<void>(
@@ -84,6 +85,17 @@ class ProfilesScreen extends ConsumerWidget {
                   ),
                   style: const TextStyle(fontFamily: AppTheme.monoFont, fontSize: 12),
                 ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(s.autoFailoverTitle, style: const TextStyle(fontSize: 13)),
+                  subtitle: Text(
+                    s.autoFailoverSubtitle,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  value: autoFailover,
+                  onChanged: (v) => setState(() => autoFailover = v),
+                ),
               ],
             ),
           ),
@@ -98,6 +110,7 @@ class ProfilesScreen extends ConsumerWidget {
                   await ref.read(profilesProvider.notifier).importInput(
                         inputCtrl.text,
                         customName: nameCtrl.text,
+                        autoFailover: autoFailover,
                       );
                   if (ctx.mounted) Navigator.pop(ctx);
                 } catch (e) {
@@ -112,6 +125,145 @@ class ProfilesScreen extends ConsumerWidget {
     );
     nameCtrl.dispose();
     inputCtrl.dispose();
+  }
+
+  Future<void> _showAddNodeDialog(
+    BuildContext context,
+    WidgetRef ref,
+    ProxyProfile profile,
+    AppStrings s,
+  ) async {
+    final inputCtrl = TextEditingController();
+    String? errorText;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text('${s.addNodeToGroup} → ${profile.name}'),
+          content: SizedBox(
+            width: 520,
+            child: TextField(
+              controller: inputCtrl,
+              maxLines: 6,
+              minLines: 4,
+              decoration: InputDecoration(
+                hintText: s.profileInputHint,
+                errorText: errorText,
+              ),
+              style: const TextStyle(fontFamily: AppTheme.monoFont, fontSize: 12),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              onPressed: () async {
+                try {
+                  await ref
+                      .read(profilesProvider.notifier)
+                      .addNodesToGroup(profile.id, inputCtrl.text);
+                  if (ref.read(connectionProvider).isConnected) {
+                    ref.read(configDirtyProvider.notifier).state = true;
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (e) {
+                  setState(() => errorText = e.toString());
+                }
+              },
+              child: Text(s.save),
+            ),
+          ],
+        ),
+      ),
+    );
+    inputCtrl.dispose();
+  }
+
+  Future<void> _showFailoverConfigDialog(
+    BuildContext context,
+    WidgetRef ref,
+    ProxyProfile profile,
+    AppStrings s,
+  ) async {
+    final urlCtrl = TextEditingController(text: profile.failoverUrl);
+    final intervalCtrl =
+        TextEditingController(text: profile.failoverIntervalSec.toString());
+    final toleranceCtrl =
+        TextEditingController(text: profile.failoverToleranceMs.toString());
+    var interrupt = profile.interruptExistingConnections;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text('${s.failoverSettings} · ${profile.name}'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: urlCtrl,
+                  decoration: InputDecoration(labelText: s.failoverUrl),
+                  style: const TextStyle(fontFamily: AppTheme.monoFont, fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: intervalCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(labelText: s.failoverInterval),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: toleranceCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(labelText: s.failoverTolerance),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(s.interruptConnections, style: const TextStyle(fontSize: 13)),
+                  value: interrupt,
+                  onChanged: (v) => setState(() => interrupt = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final interval = int.tryParse(intervalCtrl.text.trim()) ?? 180;
+                final tolerance = int.tryParse(toleranceCtrl.text.trim()) ?? 50;
+                await ref.read(profilesProvider.notifier).updateFailoverConfig(
+                      profile.id,
+                      url: urlCtrl.text.trim().isEmpty
+                          ? ProxyProfile.defaultFailoverUrl
+                          : urlCtrl.text.trim(),
+                      intervalSec: interval.clamp(10, 3600),
+                      toleranceMs: tolerance.clamp(0, 5000),
+                      interruptExistingConnections: interrupt,
+                    );
+                if (ref.read(connectionProvider).isConnected) {
+                  ref.read(configDirtyProvider.notifier).state = true;
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: Text(s.save),
+            ),
+          ],
+        ),
+      ),
+    );
+    urlCtrl.dispose();
+    intervalCtrl.dispose();
+    toleranceCtrl.dispose();
   }
 
   void _showQrDialog(BuildContext context, ProxyProfile profile, AppStrings s) {
@@ -166,8 +318,10 @@ class ProfilesScreen extends ConsumerWidget {
     AppStrings s,
   ) {
     final settings = ref.read(settingsProvider);
+    final allProfiles = ref.read(profilesProvider).profiles;
     final json = SingBoxConfigGenerator.generateJson(
       profile: profile,
+      allProfiles: allProfiles,
       settings: settings,
       isAndroid: Platform.isAndroid,
     );
@@ -209,6 +363,8 @@ class ProfilesScreen extends ConsumerWidget {
     final settings = ref.watch(settingsProvider);
     final s = AppStrings.of(settings.locale);
     final state = ref.watch(profilesProvider);
+    final conn = ref.watch(connectionProvider);
+    final dirty = ref.watch(configDirtyProvider);
     final cs = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -233,193 +389,346 @@ class ProfilesScreen extends ConsumerWidget {
           ),
         ],
       ),
-      body: state.profiles.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+      body: Column(
+        children: [
+          if (dirty && conn.isConnected)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.accentAmber.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppTheme.accentAmber.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Row(
                 children: [
-                  Icon(
-                    Icons.layers_outlined,
-                    size: 56,
-                    color: cs.onSurfaceVariant.withValues(alpha: 0.4),
+                  const Icon(Icons.info_outline_rounded,
+                      size: 18, color: AppTheme.accentAmber),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      s.ruleAppliedBanner,
+                      style: const TextStyle(fontSize: 12),
+                    ),
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    s.emptyProfiles,
-                    style: TextStyle(color: cs.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.tonalIcon(
-                    onPressed: () => _showAddDialog(context, ref, s),
-                    icon: const Icon(Icons.add_link_rounded),
-                    label: Text(s.addProfile),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: () =>
+                        ref.read(connectionProvider.notifier).applyConfigChanges(),
+                    child: Text(s.applyReload),
                   ),
                 ],
               ),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.all(16),
-              itemCount: state.profiles.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 12),
-              itemBuilder: (context, idx) {
-                final profile = state.profiles[idx];
-                final isActive = profile.id == state.activeProfile?.id;
-                final node = profile.selectedNode;
-                final used = (profile.uploadBytes ?? 0) + (profile.downloadBytes ?? 0);
-                final total = profile.totalBytes ?? 0;
-                final ratio = total > 0 ? (used / total).clamp(0.0, 1.0) : null;
-
-                return Card(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
-                    side: BorderSide(
-                      color: isActive
-                          ? AppTheme.primaryEmerald
-                          : cs.outlineVariant.withValues(alpha: 0.45),
-                      width: isActive ? 1.8 : 1,
+            ),
+          Expanded(
+            child: state.profiles.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.layers_outlined,
+                          size: 56,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.4),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          s.emptyProfiles,
+                          style: TextStyle(color: cs.onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton.tonalIcon(
+                          onPressed: () => _showAddDialog(context, ref, s),
+                          icon: const Icon(Icons.add_link_rounded),
+                          label: Text(s.addProfile),
+                        ),
+                      ],
                     ),
-                  ),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: () => ref
-                        .read(profilesProvider.notifier)
-                        .selectProfile(profile.id),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                isActive
-                                    ? Icons.check_circle_rounded
-                                    : Icons.radio_button_unchecked_rounded,
-                                color: isActive
-                                    ? AppTheme.primaryEmerald
-                                    : cs.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  profile.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: state.profiles.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
+                    itemBuilder: (context, idx) {
+                      final profile = state.profiles[idx];
+                      final isActive = profile.id == state.activeProfile?.id;
+                      final node = profile.selectedNode;
+                      final used = (profile.uploadBytes ?? 0) +
+                          (profile.downloadBytes ?? 0);
+                      final total = profile.totalBytes ?? 0;
+                      final ratio =
+                          total > 0 ? (used / total).clamp(0.0, 1.0) : null;
+
+                      return Card(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          side: BorderSide(
+                            color: isActive
+                                ? AppTheme.primaryEmerald
+                                : cs.outlineVariant.withValues(alpha: 0.45),
+                            width: isActive ? 1.8 : 1,
+                          ),
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: () => ref
+                              .read(profilesProvider.notifier)
+                              .selectProfile(profile.id),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      isActive
+                                          ? Icons.check_circle_rounded
+                                          : Icons.radio_button_unchecked_rounded,
+                                      color: isActive
+                                          ? AppTheme.primaryEmerald
+                                          : cs.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        profile.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    if (profile.autoFailover) ...[
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.primaryEmerald
+                                              .withValues(alpha: 0.16),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: const Text(
+                                          'AUTO',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                            color: AppTheme.primaryEmerald,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (node != null)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: cs.primary.withValues(alpha: 0.14),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          node.protocolBadge,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: cs.primary,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  '${profile.nodes.length} ${s.nodesCount}'
+                                  '${node != null ? ' · ${node.server}:${node.serverPort}' : ''}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: cs.onSurfaceVariant,
+                                    fontFamily: AppTheme.monoFont,
                                   ),
                                 ),
-                              ),
-                              if (node != null)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: cs.primary.withValues(alpha: 0.14),
+                                if (ratio != null) ...[
+                                  const SizedBox(height: 10),
+                                  ClipRRect(
                                     borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    node.protocolBadge,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      color: cs.primary,
+                                    child: LinearProgressIndicator(
+                                      value: ratio,
+                                      minHeight: 6,
+                                      backgroundColor:
+                                          cs.surfaceContainerHighest,
+                                      color: ratio > 0.85
+                                          ? AppTheme.accentRed
+                                          : AppTheme.primaryEmerald,
                                     ),
                                   ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${formatBytes(used)} / ${formatBytes(total)}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 10),
+                                // Opt-in Auto-Failover toggle bar
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: cs.surfaceContainerHighest
+                                        .withValues(alpha: 0.35),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.sync_alt_rounded,
+                                        size: 18,
+                                        color: profile.autoFailover
+                                            ? AppTheme.primaryEmerald
+                                            : cs.onSurfaceVariant,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              s.autoFailoverTitle,
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            Text(
+                                              profile.autoFailover
+                                                  ? '${profile.failoverIntervalSec}s · ±${profile.failoverToleranceMs}ms'
+                                                  : s.autoFailoverSubtitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: cs.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: s.failoverSettings,
+                                        icon: const Icon(Icons.tune_rounded,
+                                            size: 18),
+                                        onPressed: () =>
+                                            _showFailoverConfigDialog(
+                                                context, ref, profile, s),
+                                      ),
+                                      Switch(
+                                        value: profile.autoFailover,
+                                        onChanged: (v) async {
+                                          await ref
+                                              .read(profilesProvider.notifier)
+                                              .toggleAutoFailover(
+                                                  profile.id, v);
+                                          if (ref
+                                              .read(connectionProvider)
+                                              .isConnected) {
+                                            ref
+                                                .read(
+                                                    configDirtyProvider.notifier)
+                                                .state = true;
+                                          }
+                                        },
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            '${profile.nodes.length} ${s.nodesCount}'
-                            '${node != null ? ' · ${node.server}:${node.serverPort}' : ''}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurfaceVariant,
-                              fontFamily: AppTheme.monoFont,
-                            ),
-                          ),
-                          if (ratio != null) ...[
-                            const SizedBox(height: 10),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: LinearProgressIndicator(
-                                value: ratio,
-                                minHeight: 6,
-                                backgroundColor:
-                                    cs.surfaceContainerHighest,
-                                color: ratio > 0.85
-                                    ? AppTheme.accentRed
-                                    : AppTheme.primaryEmerald,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${formatBytes(used)} / ${formatBytes(total)}',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: cs.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 6,
-                            children: [
-                              if (profile.isSubscription)
-                                TextButton.icon(
-                                  icon: const Icon(Icons.sync_rounded, size: 16),
-                                  label: Text(s.refresh),
-                                  onPressed: () async {
-                                    try {
-                                      await ref
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    TextButton.icon(
+                                      icon: const Icon(Icons.add_circle_outline,
+                                          size: 16),
+                                      label: Text(s.addNodeToGroup),
+                                      onPressed: () => _showAddNodeDialog(
+                                          context, ref, profile, s),
+                                    ),
+                                    if (profile.isSubscription)
+                                      TextButton.icon(
+                                        icon: const Icon(Icons.sync_rounded,
+                                            size: 16),
+                                        label: Text(s.refresh),
+                                        onPressed: () async {
+                                          try {
+                                            await ref
+                                                .read(profilesProvider.notifier)
+                                                .refreshSubscription(profile.id);
+                                          } catch (e) {
+                                            if (context.mounted) {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                SnackBar(
+                                                  content: Text('$e'),
+                                                  backgroundColor:
+                                                      AppTheme.accentRed,
+                                                ),
+                                              );
+                                            }
+                                          }
+                                        },
+                                      ),
+                                    TextButton.icon(
+                                      icon: const Icon(Icons.qr_code_2_rounded,
+                                          size: 16),
+                                      label: Text(s.shareQr),
+                                      onPressed: () =>
+                                          _showQrDialog(context, profile, s),
+                                    ),
+                                    TextButton.icon(
+                                      icon: const Icon(
+                                          Icons.data_object_rounded,
+                                          size: 16),
+                                      label: Text(s.viewConfig),
+                                      onPressed: () => _showConfigDialog(
+                                          context, ref, profile, s),
+                                    ),
+                                    TextButton.icon(
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: AppTheme.accentRed,
+                                      ),
+                                      icon: const Icon(
+                                          Icons.delete_outline_rounded,
+                                          size: 16),
+                                      label: Text(s.delete),
+                                      onPressed: () => ref
                                           .read(profilesProvider.notifier)
-                                          .refreshSubscription(profile.id);
-                                    } catch (e) {
-                                      if (context.mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(
-                                            content: Text('$e'),
-                                            backgroundColor: AppTheme.accentRed,
-                                          ),
-                                        );
-                                      }
-                                    }
-                                  },
+                                          .deleteProfile(profile.id),
+                                    ),
+                                  ],
                                 ),
-                              TextButton.icon(
-                                icon: const Icon(Icons.qr_code_2_rounded, size: 16),
-                                label: Text(s.shareQr),
-                                onPressed: () => _showQrDialog(context, profile, s),
-                              ),
-                              TextButton.icon(
-                                icon: const Icon(Icons.data_object_rounded, size: 16),
-                                label: Text(s.viewConfig),
-                                onPressed: () =>
-                                    _showConfigDialog(context, ref, profile, s),
-                              ),
-                              TextButton.icon(
-                                style: TextButton.styleFrom(
-                                  foregroundColor: AppTheme.accentRed,
-                                ),
-                                icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                                label: Text(s.delete),
-                                onPressed: () => ref
-                                    .read(profilesProvider.notifier)
-                                    .deleteProfile(profile.id),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ],
-                      ),
-                    ),
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
-            ),
+          ),
+        ],
+      ),
     );
   }
 }

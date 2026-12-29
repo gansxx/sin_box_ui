@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import '../../routing/models/route_rule.dart';
+
 enum ServiceMode {
   systemProxy,
   vpn,
@@ -73,11 +75,13 @@ class AppSettings {
     this.logLevel = 'info',
     this.customDirectDomains = const [],
     this.customBlockDomains = const [],
+    this.routeRules = const [],
     this.autoConnect = false,
   });
 
   factory AppSettings.defaults() => AppSettings(
         serviceMode: ServiceMode.defaultForPlatform(),
+        routeRules: RouteRulePresets.defaultRules(),
       );
 
   final ServiceMode serviceMode;
@@ -95,6 +99,7 @@ class AppSettings {
   final String logLevel;
   final List<String> customDirectDomains;
   final List<String> customBlockDomains;
+  final List<RouteRule> routeRules;
   final bool autoConnect;
 
   AppSettings copyWith({
@@ -113,6 +118,7 @@ class AppSettings {
     String? logLevel,
     List<String>? customDirectDomains,
     List<String>? customBlockDomains,
+    List<RouteRule>? routeRules,
     bool? autoConnect,
   }) {
     return AppSettings(
@@ -131,6 +137,7 @@ class AppSettings {
       logLevel: logLevel ?? this.logLevel,
       customDirectDomains: customDirectDomains ?? this.customDirectDomains,
       customBlockDomains: customBlockDomains ?? this.customBlockDomains,
+      routeRules: routeRules ?? this.routeRules,
       autoConnect: autoConnect ?? this.autoConnect,
     );
   }
@@ -151,29 +158,66 @@ class AppSettings {
         'logLevel': logLevel,
         'customDirectDomains': customDirectDomains,
         'customBlockDomains': customBlockDomains,
+        'routeRules': routeRules.map((e) => e.toJson()).toList(),
         'autoConnect': autoConnect,
       };
 
-  factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
-        serviceMode: ServiceMode.fromString(json['serviceMode'] as String?),
-        routingMode: RoutingMode.fromString(json['routingMode'] as String?),
-        themeMode: AppThemeMode.fromString(json['themeMode'] as String?),
-        locale: AppLocale.fromString(json['locale'] as String?),
-        mixedPort: (json['mixedPort'] as num?)?.toInt() ?? 10808,
-        clashApiPort: (json['clashApiPort'] as num?)?.toInt() ?? 9090,
-        bypassLan: json['bypassLan'] as bool? ?? true,
-        enableIpv6: json['enableIpv6'] as bool? ?? false,
-        strictRoute: json['strictRoute'] as bool? ?? true,
-        mtu: (json['mtu'] as num?)?.toInt() ?? 8500,
-        remoteDns: json['remoteDns'] as String? ?? '1.1.1.1',
-        directDns: json['directDns'] as String? ?? '223.5.5.5',
-        logLevel: json['logLevel'] as String? ?? 'info',
-        customDirectDomains: (json['customDirectDomains'] as List? ?? const [])
-            .map((e) => e.toString())
-            .toList(),
-        customBlockDomains: (json['customBlockDomains'] as List? ?? const [])
-            .map((e) => e.toString())
-            .toList(),
-        autoConnect: json['autoConnect'] as bool? ?? false,
-      );
+  factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final bypassLan = json['bypassLan'] as bool? ?? true;
+    final directDomains = (json['customDirectDomains'] as List? ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final blockDomains = (json['customBlockDomains'] as List? ?? const [])
+        .map((e) => e.toString())
+        .toList();
+
+    List<RouteRule> parsedRules;
+    if (json['routeRules'] is List) {
+      parsedRules = (json['routeRules'] as List)
+          .whereType<Map>()
+          .map((e) => RouteRule.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    } else {
+      // Backward-compatible migration from legacy fields
+      parsedRules = [
+        if (bypassLan) ...RouteRulePresets.defaultRules(),
+        if (directDomains.isNotEmpty)
+          RouteRule(
+            id: 'migrated_direct',
+            name: 'Migrated Direct Domains',
+            matchType: RouteMatchType.domainSuffix,
+            values: directDomains,
+            action: RouteRuleAction.direct,
+          ),
+        if (blockDomains.isNotEmpty)
+          RouteRule(
+            id: 'migrated_block',
+            name: 'Migrated Block Domains',
+            matchType: RouteMatchType.domainSuffix,
+            values: blockDomains,
+            action: RouteRuleAction.reject,
+          ),
+      ];
+    }
+
+    return AppSettings(
+      serviceMode: ServiceMode.fromString(json['serviceMode'] as String?),
+      routingMode: RoutingMode.fromString(json['routingMode'] as String?),
+      themeMode: AppThemeMode.fromString(json['themeMode'] as String?),
+      locale: AppLocale.fromString(json['locale'] as String?),
+      mixedPort: (json['mixedPort'] as num?)?.toInt() ?? 10808,
+      clashApiPort: (json['clashApiPort'] as num?)?.toInt() ?? 9090,
+      bypassLan: bypassLan,
+      enableIpv6: json['enableIpv6'] as bool? ?? false,
+      strictRoute: json['strictRoute'] as bool? ?? true,
+      mtu: (json['mtu'] as num?)?.toInt() ?? 8500,
+      remoteDns: json['remoteDns'] as String? ?? '1.1.1.1',
+      directDns: json['directDns'] as String? ?? '223.5.5.5',
+      logLevel: json['logLevel'] as String? ?? 'info',
+      customDirectDomains: directDomains,
+      customBlockDomains: blockDomains,
+      routeRules: parsedRules,
+      autoConnect: json['autoConnect'] as bool? ?? false,
+    );
+  }
 }

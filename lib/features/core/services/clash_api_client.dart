@@ -120,6 +120,23 @@ class ClashApiClient {
     );
   }
 
+  Future<String?> getSelectedProxyName(String groupTag) async {
+    final encodedGroup = Uri.encodeComponent(groupTag);
+    try {
+      final response = await http
+          .get(Uri.parse('$_baseUrl/proxies/$encodedGroup'))
+          .timeout(const Duration(seconds: 4));
+      if (response.statusCode != 200) return null;
+      final map = jsonDecode(response.body);
+      if (map is Map && map['now'] is String) {
+        return map['now'] as String;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> selectProxy(String group, String nodeTag) async {
     final encodedGroup = Uri.encodeComponent(group);
     final response = await http

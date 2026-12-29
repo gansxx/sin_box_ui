@@ -76,6 +76,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       appBar: AppBar(
         title: const Text('SingBox UI'),
         actions: [
+          if (MediaQuery.sizeOf(context).width < 840) ...[
+            IconButton(
+              tooltip: s.navProxies,
+              icon: const Icon(Icons.public_rounded),
+              onPressed: () => ref.read(navIndexProvider.notifier).state = 2,
+            ),
+            IconButton(
+              tooltip: s.navLogs,
+              icon: const Icon(Icons.terminal_rounded),
+              onPressed: () => ref.read(navIndexProvider.notifier).state = 5,
+            ),
+          ],
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: Chip(
@@ -194,7 +206,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                         ),
                                         const SizedBox(height: 3),
                                         Text(
-                                          '${activeNode.server}:${activeNode.serverPort}',
+                                          activeProfile?.autoFailover == true &&
+                                                  conn.autoSelectedNodeTag != null
+                                              ? '${activeNode.server}:${activeNode.serverPort} · auto→${conn.autoSelectedNodeTag}'
+                                              : '${activeNode.server}:${activeNode.serverPort}',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
@@ -451,12 +466,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                             value: conn.testingIp
                                 ? '...'
                                 : (conn.exitIp ?? s.notTested),
-                            subValue: s.verifyIp,
-                            onTap: isConnected
-                                ? () => ref
-                                    .read(connectionProvider.notifier)
-                                    .verifyExitIp()
-                                : null,
+                            subValue: isConnected ? s.viewDetails : s.navIpCheck,
+                            onTap: () => ref.read(navIndexProvider.notifier).state = 4,
                           ),
                         ],
                       );

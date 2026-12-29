@@ -51,9 +51,14 @@ class _ProxiesScreenState extends ConsumerState<ProxiesScreen> {
       });
     }
 
+    final manualOverride = profile.autoFailover &&
+        conn.isConnected &&
+        conn.proxySelectedTag != null &&
+        conn.proxySelectedTag != 'auto';
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(s.proxiesTitle),
+        title: Text('${s.proxiesTitle} · ${profile.name}'),
         actions: [
           IconButton(
             tooltip: s.sortByLatency,
@@ -79,124 +84,211 @@ class _ProxiesScreenState extends ConsumerState<ProxiesScreen> {
           ),
         ],
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final crossAxisCount = constraints.maxWidth >= 900
-              ? 3
-              : constraints.maxWidth >= 580
-                  ? 2
-                  : 1;
-          return GridView.builder(
-            padding: const EdgeInsets.all(16),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: crossAxisCount,
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              mainAxisExtent: 96,
-            ),
-            itemCount: nodes.length,
-            itemBuilder: (context, idx) {
-              final node = nodes[idx];
-              final isSelected = node.id == profile.selectedNode?.id;
-              final dColor = _delayColor(node.latencyMs);
-
-              return Card(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(
-                    color: isSelected
-                        ? AppTheme.primaryEmerald
-                        : cs.outlineVariant.withValues(alpha: 0.4),
-                    width: isSelected ? 1.8 : 1,
-                  ),
+      body: Column(
+        children: [
+          if (profile.autoFailover)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.primaryEmerald.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AppTheme.primaryEmerald.withValues(alpha: 0.4),
                 ),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: () => ref
-                      .read(connectionProvider.notifier)
-                      .switchNode(profile, node),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.sync_alt_rounded,
+                      size: 18, color: AppTheme.primaryEmerald),
+                  const SizedBox(width: 10),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                node.tag,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 14,
-                                ),
-                              ),
-                            ),
-                            if (isSelected)
-                              const Icon(
-                                Icons.check_circle_rounded,
-                                size: 18,
-                                color: AppTheme.primaryEmerald,
-                              ),
-                          ],
+                        Text(
+                          s.autoModeActive,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.primaryEmerald,
+                          ),
                         ),
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cs.primary.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                node.protocolBadge,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  color: cs.primary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                '${node.server}:${node.serverPort}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontFamily: AppTheme.monoFont,
-                                  color: cs.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              node.latencyMs != null
-                                  ? '${node.latencyMs} ms'
-                                  : '--',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                fontFamily: AppTheme.monoFont,
-                                color: dColor,
-                              ),
-                            ),
-                          ],
+                        Text(
+                          conn.autoSelectedNodeTag != null
+                              ? '${s.autoCurrentNode}: ${conn.autoSelectedNodeTag} (${profile.failoverIntervalSec}s)'
+                              : '${profile.failoverIntervalSec}s · ±${profile.failoverToleranceMs}ms',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontFamily: AppTheme.monoFont,
+                            color: cs.onSurfaceVariant,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                ),
-              );
-            },
-          );
-        },
+                  if (manualOverride)
+                    FilledButton.tonal(
+                      onPressed: () =>
+                          ref.read(connectionProvider.notifier).switchBackToAuto(),
+                      child: Text(s.switchBackAuto),
+                    ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final crossAxisCount = constraints.maxWidth >= 900
+                    ? 3
+                    : constraints.maxWidth >= 580
+                        ? 2
+                        : 1;
+                return GridView.builder(
+                  padding: const EdgeInsets.all(16),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: crossAxisCount,
+                    mainAxisSpacing: 12,
+                    crossAxisSpacing: 12,
+                    mainAxisExtent: 100,
+                  ),
+                  itemCount: nodes.length,
+                  itemBuilder: (context, idx) {
+                    final node = nodes[idx];
+                    final isAutoActive = profile.autoFailover &&
+                        conn.isConnected &&
+                        !manualOverride &&
+                        conn.autoSelectedNodeTag == node.tag;
+                    final isSelected = isAutoActive ||
+                        (!profile.autoFailover &&
+                            node.id == profile.selectedNode?.id) ||
+                        (manualOverride && conn.proxySelectedTag == node.tag);
+                    final dColor = _delayColor(node.latencyMs);
+
+                    return Card(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: isSelected
+                              ? AppTheme.primaryEmerald
+                              : cs.outlineVariant.withValues(alpha: 0.4),
+                          width: isSelected ? 1.8 : 1,
+                        ),
+                      ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () => ref
+                            .read(connectionProvider.notifier)
+                            .switchNode(profile, node),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      node.tag,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ),
+                                  if (isSelected)
+                                    const Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 18,
+                                      color: AppTheme.primaryEmerald,
+                                    ),
+                                  if (profile.nodes.length > 1)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 26,
+                                        minHeight: 26,
+                                      ),
+                                      icon: const Icon(Icons.close_rounded,
+                                          size: 16),
+                                      onPressed: () async {
+                                        await ref
+                                            .read(profilesProvider.notifier)
+                                            .removeNodeFromGroup(
+                                                profile.id, node.id);
+                                        if (ref
+                                            .read(connectionProvider)
+                                            .isConnected) {
+                                          ref
+                                              .read(configDirtyProvider.notifier)
+                                              .state = true;
+                                        }
+                                      },
+                                    ),
+                                ],
+                              ),
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: cs.primary.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      node.protocolBadge,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: cs.primary,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${node.server}:${node.serverPort}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontFamily: AppTheme.monoFont,
+                                        color: cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    node.latencyMs != null
+                                        ? '${node.latencyMs} ms'
+                                        : '--',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      fontFamily: AppTheme.monoFont,
+                                      color: dColor,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
