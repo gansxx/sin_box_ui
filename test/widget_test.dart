@@ -1,0 +1,105 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sin_box_ui/app.dart';
+import 'package:sin_box_ui/features/core/services/core_engine.dart';
+import 'package:sin_box_ui/features/settings/models/app_settings.dart';
+import 'package:sin_box_ui/features/state/app_providers.dart';
+
+class _FakeCoreEngine implements CoreEngine {
+  final _state = StreamController<CoreConnectionState>.broadcast();
+  final _logs = StreamController<CoreLogEntry>.broadcast();
+  final _stats = StreamController<NativeStatsEvent>.broadcast();
+
+  @override
+  Stream<CoreConnectionState> get stateStream => _state.stream;
+
+  @override
+  Stream<CoreLogEntry> get logStream => _logs.stream;
+
+  @override
+  Stream<NativeStatsEvent> get nativeStatsStream => _stats.stream;
+
+  @override
+  Future<String?> checkConfig(String configJson) async => null;
+
+  @override
+  Future<String> getCoreVersion() async => 'sing-box version 1.14.12';
+
+  @override
+  Future<void> start({
+    required String configJson,
+    required AppSettings settings,
+  }) async {
+    _state.add(CoreConnectionState.connected);
+  }
+
+  @override
+  Future<void> stop() async {
+    _state.add(CoreConnectionState.disconnected);
+  }
+
+  @override
+  void dispose() {
+    _state.close();
+    _logs.close();
+    _stats.close();
+  }
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('renders desktop NavigationRail and switches tabs cleanly', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [coreEngineProvider.overrideWithValue(_FakeCoreEngine())],
+        child: const SingBoxApp(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.text('SingBox UI'), findsWidgets);
+
+    await tester.tap(find.text('配置'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('配置与订阅'), findsOneWidget);
+
+    await tester.tap(find.text('设置'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('通用'), findsOneWidget);
+
+    // Scroll Settings list to reveal Self-Update section.
+    await tester.drag(find.byType(ListView).last, const Offset(0, -600));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('检查更新'), findsOneWidget);
+  });
+
+  testWidgets('renders mobile NavigationBar on narrow viewport', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [coreEngineProvider.overrideWithValue(_FakeCoreEngine())],
+        child: const SingBoxApp(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.byType(NavigationBar), findsOneWidget);
+  });
+}

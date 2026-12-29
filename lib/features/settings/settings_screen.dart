@@ -1,0 +1,467 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/config/app_build_info.dart';
+import '../../core/l10n/app_strings.dart';
+import '../../core/theme/app_theme.dart';
+import '../state/app_providers.dart';
+import 'models/app_settings.dart';
+
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  Future<void> _editNumberDialog(
+    BuildContext context, {
+    required String title,
+    required int current,
+    required void Function(int) onSave,
+  }) async {
+    final ctrl = TextEditingController(text: current.toString());
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final v = int.tryParse(ctrl.text.trim());
+              if (v != null && v > 0) onSave(v);
+              Navigator.pop(ctx);
+            },
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+  }
+
+  Future<void> _editTextDialog(
+    BuildContext context, {
+    required String title,
+    required String current,
+    required void Function(String) onSave,
+  }) async {
+    final ctrl = TextEditingController(text: current);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(controller: ctrl),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final v = ctrl.text.trim();
+              if (v.isNotEmpty) onSave(v);
+              Navigator.pop(ctx);
+            },
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(settingsProvider);
+    final notifier = ref.read(settingsProvider.notifier);
+    final s = AppStrings.of(settings.locale);
+    final conn = ref.watch(connectionProvider);
+    final updateState = ref.watch(updateProvider);
+    final updateNotifier = ref.read(updateProvider.notifier);
+    final cs = Theme.of(context).colorScheme;
+
+    return Scaffold(
+      appBar: AppBar(title: Text(s.settingsTitle)),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          _SectionTitle(s.sectionGeneral),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.palette_outlined),
+                  title: Text(s.theme),
+                  trailing: SegmentedButton<AppThemeMode>(
+                    segments: [
+                      ButtonSegment(value: AppThemeMode.system, label: Text(s.themeSystem)),
+                      ButtonSegment(value: AppThemeMode.light, label: Text(s.themeLight)),
+                      ButtonSegment(value: AppThemeMode.dark, label: Text(s.themeDark)),
+                    ],
+                    selected: {settings.themeMode},
+                    onSelectionChanged: (sel) =>
+                        notifier.update(settings.copyWith(themeMode: sel.first)),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.language_rounded),
+                  title: Text(s.language),
+                  trailing: SegmentedButton<AppLocale>(
+                    segments: const [
+                      ButtonSegment(value: AppLocale.zh, label: Text('中文')),
+                      ButtonSegment(value: AppLocale.en, label: Text('EN')),
+                    ],
+                    selected: {settings.locale},
+                    onSelectionChanged: (sel) =>
+                        notifier.update(settings.copyWith(locale: sel.first)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          _SectionTitle(s.sectionNetwork),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.vpn_lock_rounded),
+                  title: Text(s.serviceMode),
+                  trailing: DropdownButton<ServiceMode>(
+                    value: settings.serviceMode,
+                    underline: const SizedBox.shrink(),
+                    items: [
+                      if (!Platform.isAndroid)
+                        DropdownMenuItem(
+                          value: ServiceMode.systemProxy,
+                          child: Text(s.svcSystemProxy),
+                        ),
+                      DropdownMenuItem(
+                        value: ServiceMode.vpn,
+                        child: Text(s.svcVpn),
+                      ),
+                      DropdownMenuItem(
+                        value: ServiceMode.proxyOnly,
+                        child: Text(s.svcProxyOnly),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) notifier.update(settings.copyWith(serviceMode: v));
+                    },
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.settings_ethernet_rounded),
+                  title: Text(s.mixedPort),
+                  trailing: Text(
+                    '${settings.mixedPort}',
+                    style: const TextStyle(fontFamily: AppTheme.monoFont),
+                  ),
+                  onTap: () => _editNumberDialog(
+                    context,
+                    title: s.mixedPort,
+                    current: settings.mixedPort,
+                    onSave: (v) => notifier.update(settings.copyWith(mixedPort: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.api_rounded),
+                  title: Text(s.clashApiPort),
+                  trailing: Text(
+                    '${settings.clashApiPort}',
+                    style: const TextStyle(fontFamily: AppTheme.monoFont),
+                  ),
+                  onTap: () => _editNumberDialog(
+                    context,
+                    title: s.clashApiPort,
+                    current: settings.clashApiPort,
+                    onSave: (v) => notifier.update(settings.copyWith(clashApiPort: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.dns_outlined),
+                  title: Text(s.remoteDns),
+                  trailing: Text(
+                    settings.remoteDns,
+                    style: const TextStyle(fontFamily: AppTheme.monoFont),
+                  ),
+                  onTap: () => _editTextDialog(
+                    context,
+                    title: s.remoteDns,
+                    current: settings.remoteDns,
+                    onSave: (v) => notifier.update(settings.copyWith(remoteDns: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.dns_rounded),
+                  title: Text(s.directDns),
+                  trailing: Text(
+                    settings.directDns,
+                    style: const TextStyle(fontFamily: AppTheme.monoFont),
+                  ),
+                  onTap: () => _editTextDialog(
+                    context,
+                    title: s.directDns,
+                    current: settings.directDns,
+                    onSave: (v) => notifier.update(settings.copyWith(directDns: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.tune_rounded),
+                  title: Text(s.mtu),
+                  trailing: Text(
+                    '${settings.mtu}',
+                    style: const TextStyle(fontFamily: AppTheme.monoFont),
+                  ),
+                  onTap: () => _editNumberDialog(
+                    context,
+                    title: s.mtu,
+                    current: settings.mtu,
+                    onSave: (v) => notifier.update(settings.copyWith(mtu: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.home_work_outlined),
+                  title: Text(s.bypassLan),
+                  value: settings.bypassLan,
+                  onChanged: (v) => notifier.update(settings.copyWith(bypassLan: v)),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.six_mp_outlined),
+                  title: Text(s.enableIpv6),
+                  value: settings.enableIpv6,
+                  onChanged: (v) => notifier.update(settings.copyWith(enableIpv6: v)),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.subject_rounded),
+                  title: Text(s.logLevel),
+                  trailing: DropdownButton<String>(
+                    value: settings.logLevel,
+                    underline: const SizedBox.shrink(),
+                    items: const [
+                      DropdownMenuItem(value: 'debug', child: Text('debug')),
+                      DropdownMenuItem(value: 'info', child: Text('info')),
+                      DropdownMenuItem(value: 'warn', child: Text('warn')),
+                      DropdownMenuItem(value: 'error', child: Text('error')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) notifier.update(settings.copyWith(logLevel: v));
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          _SectionTitle(s.sectionUpdate),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.system_update_rounded, color: AppTheme.primaryEmerald),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${AppBuildInfo.githubOwner}/${AppBuildInfo.githubRepo}',
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              updateState.result != null
+                                  ? '${updateState.result!.branch} · ${updateState.result!.currentVersion} → ${updateState.result!.remoteVersion}'
+                                  : 'v${AppBuildInfo.appVersion} (${AppBuildInfo.appCommit})',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontFamily: AppTheme.monoFont,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: updateState.checking
+                            ? null
+                            : () => updateNotifier.check(),
+                        icon: updateState.checking
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.refresh_rounded, size: 18),
+                        label: Text(s.checkUpdate),
+                      ),
+                    ],
+                  ),
+                  if (updateState.result != null) ...[
+                    const SizedBox(height: 12),
+                    if (updateState.result!.error != null)
+                      Text(
+                        updateState.result!.error!,
+                        style: const TextStyle(color: AppTheme.accentRed, fontSize: 12),
+                      )
+                    else if (!updateState.result!.hasUpdate)
+                      Row(
+                        children: [
+                          const Icon(Icons.check_circle_outline, size: 16, color: AppTheme.primaryEmerald),
+                          const SizedBox(width: 6),
+                          Text(s.upToDate, style: const TextStyle(fontSize: 13)),
+                        ],
+                      )
+                    else ...[
+                      Text(
+                        s.updateAvailable,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.primaryEmerald,
+                        ),
+                      ),
+                      if (updateState.result!.incomingCommits.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        ...updateState.result!.incomingCommits.take(6).map(
+                              (c) => Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                child: Text(
+                                  '• ${c.hash} ${c.subject}',
+                                  style: const TextStyle(
+                                    fontFamily: AppTheme.monoFont,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                            ),
+                      ],
+                      if (updateState.result!.hasUncommittedChanges) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.accentAmber.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            s.dirtyWorktreeWarning,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          if (updateState.result!.isGitRepo)
+                            FilledButton.icon(
+                              onPressed: (updateState.updating ||
+                                      updateState.result!.hasUncommittedChanges)
+                                  ? null
+                                  : () => updateNotifier.applyAndRestart(),
+                              icon: const Icon(Icons.download_rounded, size: 18),
+                              label: Text(s.updateAndRestart),
+                            ),
+                          if (updateState.result!.downloadUrl != null)
+                            OutlinedButton.icon(
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(
+                                    text: updateState.result!.downloadUrl!,
+                                  ),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(s.copied)),
+                                );
+                              },
+                              icon: const Icon(Icons.link_rounded, size: 18),
+                              label: Text(s.openRelease),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                  if (updateState.statusMessage != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      updateState.statusMessage!,
+                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          _SectionTitle(s.sectionAbout),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.info_outline_rounded),
+                  title: const Text(AppBuildInfo.appName),
+                  subtitle: Text(
+                    'v${AppBuildInfo.appVersion} · ${AppBuildInfo.githubRepoUrl}',
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.memory_rounded),
+                  title: const Text('sing-box Core'),
+                  subtitle: Text(conn.coreVersion),
+                ),
+                if (Platform.isAndroid) ...[
+                  const Divider(height: 1),
+                  const ListTile(
+                    leading: Icon(Icons.swap_horiz_rounded),
+                    title: Text('Android TUN Bridge'),
+                    subtitle: Text('hev-socks5-tunnel ${AppBuildInfo.hevTunnelVersion}'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 6, bottom: 8),
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.7,
+          color: Theme.of(context).colorScheme.primary,
+        ),
+      ),
+    );
+  }
+}

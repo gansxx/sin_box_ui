@@ -1,0 +1,550 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/l10n/app_strings.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/formatters.dart';
+import '../core/services/core_engine.dart';
+import '../settings/models/app_settings.dart';
+import '../state/app_providers.dart';
+
+class HomeScreen extends ConsumerStatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends ConsumerState<HomeScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  String _serviceModeLabel(ServiceMode mode, AppStrings s) {
+    return switch (mode) {
+      ServiceMode.systemProxy => s.svcSystemProxy,
+      ServiceMode.vpn => s.svcVpn,
+      ServiceMode.proxyOnly => s.svcProxyOnly,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = ref.watch(settingsProvider);
+    final s = AppStrings.of(settings.locale);
+    final profiles = ref.watch(profilesProvider);
+    final activeProfile = profiles.activeProfile;
+    final activeNode = activeProfile?.selectedNode;
+    final conn = ref.watch(connectionProvider);
+    final cs = Theme.of(context).colorScheme;
+
+    final isConnected = conn.isConnected;
+    final isConnecting = conn.status == CoreConnectionState.connecting;
+    final isError = conn.status == CoreConnectionState.error;
+
+    final ringColor = isConnected
+        ? AppTheme.primaryEmerald
+        : isConnecting
+            ? AppTheme.accentAmber
+            : isError
+                ? AppTheme.accentRed
+                : cs.primary;
+
+    final statusText = switch (conn.status) {
+      CoreConnectionState.disconnected => s.statusDisconnected,
+      CoreConnectionState.connecting => s.statusConnecting,
+      CoreConnectionState.connected => s.statusConnected,
+      CoreConnectionState.disconnecting => s.statusDisconnecting,
+      CoreConnectionState.error => s.statusError,
+    };
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('SingBox UI'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Chip(
+              avatar: Icon(
+                settings.serviceMode == ServiceMode.vpn
+                    ? Icons.vpn_lock_rounded
+                    : Icons.lan_outlined,
+                size: 16,
+                color: cs.primary,
+              ),
+              label: Text(
+                _serviceModeLabel(settings.serviceMode, s),
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 780),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Active Profile Banner
+                  Card(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: () => ref.read(navIndexProvider.notifier).state = 1,
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: (activeNode != null
+                                        ? AppTheme.primaryEmerald
+                                        : cs.primary)
+                                    .withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Icon(
+                                activeNode != null
+                                    ? Icons.dns_rounded
+                                    : Icons.add_link_rounded,
+                                color: activeNode != null
+                                    ? AppTheme.primaryEmerald
+                                    : cs.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: activeNode == null
+                                  ? Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          s.noProfileSelected,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          s.addProfileHint,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                activeNode.tag,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 15,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: cs.primary.withValues(alpha: 0.14),
+                                                borderRadius: BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                activeNode.protocolBadge,
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: cs.primary,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          '${activeNode.server}:${activeNode.serverPort}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontFamily: AppTheme.monoFont,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.tonal(
+                              onPressed: () =>
+                                  ref.read(navIndexProvider.notifier).state = 1,
+                              child: Text(
+                                activeNode == null ? s.importNow : s.switchProfile,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 28),
+
+                  // Central Animated Hiddify-style Power Button
+                  Center(
+                    child: AnimatedBuilder(
+                      animation: _pulseCtrl,
+                      builder: (context, child) {
+                        final pulse = isConnected || isConnecting
+                            ? _pulseCtrl.value
+                            : 0.0;
+                        return Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Container(
+                              width: 210 + pulse * 26,
+                              height: 210 + pulse * 26,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: ringColor.withValues(
+                                  alpha: isConnected
+                                      ? 0.08 + (1 - pulse) * 0.06
+                                      : 0.05,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              width: 178 + pulse * 10,
+                              height: 178 + pulse * 10,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: ringColor.withValues(
+                                    alpha: isConnected ? 0.45 : 0.22,
+                                  ),
+                                  width: 2,
+                                ),
+                              ),
+                            ),
+                            child!,
+                          ],
+                        );
+                      },
+                      child: Material(
+                        color: isConnected
+                            ? AppTheme.primaryEmerald
+                            : isConnecting
+                                ? AppTheme.accentAmber
+                                : cs.surfaceContainerHighest,
+                        shape: const CircleBorder(),
+                        elevation: isConnected ? 10 : 2,
+                        shadowColor: ringColor.withValues(alpha: 0.45),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () {
+                            if (activeProfile == null) {
+                              ref.read(navIndexProvider.notifier).state = 1;
+                              return;
+                            }
+                            ref.read(connectionProvider.notifier).toggle();
+                          },
+                          child: SizedBox(
+                            width: 148,
+                            height: 148,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                if (isConnecting)
+                                  const SizedBox(
+                                    width: 44,
+                                    height: 44,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 3.5,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                else
+                                  Icon(
+                                    Icons.power_settings_new_rounded,
+                                    size: 56,
+                                    color: isConnected
+                                        ? Colors.white
+                                        : isError
+                                            ? AppTheme.accentRed
+                                            : cs.onSurface,
+                                  ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  isConnected ? formatDuration(conn.elapsed) : s.tapToConnect,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: isConnected || isConnecting
+                                        ? Colors.white
+                                        : cs.onSurfaceVariant,
+                                    fontFamily: isConnected ? AppTheme.monoFont : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // Status label + Error banner
+                  Center(
+                    child: Column(
+                      children: [
+                        Text(
+                          statusText,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            color: ringColor,
+                          ),
+                        ),
+                        if (isError && conn.errorMessage != null) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.accentRed.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: AppTheme.accentRed.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Text(
+                              conn.errorMessage!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.accentRed,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  // Routing mode selector
+                  Center(
+                    child: SegmentedButton<RoutingMode>(
+                      segments: [
+                        ButtonSegment(
+                          value: RoutingMode.rule,
+                          icon: const Icon(Icons.alt_route_rounded, size: 18),
+                          label: Text(s.modeRule),
+                        ),
+                        ButtonSegment(
+                          value: RoutingMode.global,
+                          icon: const Icon(Icons.public_rounded, size: 18),
+                          label: Text(s.modeGlobal),
+                        ),
+                        ButtonSegment(
+                          value: RoutingMode.direct,
+                          icon: const Icon(Icons.near_me_outlined, size: 18),
+                          label: Text(s.modeDirect),
+                        ),
+                      ],
+                      selected: {settings.routingMode},
+                      onSelectionChanged: (sel) {
+                        ref
+                            .read(connectionProvider.notifier)
+                            .switchRoutingMode(sel.first);
+                      },
+                    ),
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  // Telemetry Grid
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final cols = constraints.maxWidth >= 560 ? 4 : 2;
+                      final width =
+                          (constraints.maxWidth - (cols - 1) * 12) / cols;
+                      return Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: [
+                          _MetricCard(
+                            width: width,
+                            icon: Icons.arrow_upward_rounded,
+                            iconColor: AppTheme.primaryIndigo,
+                            label: s.upload,
+                            value: formatSpeed(conn.upSpeed),
+                            subValue: formatBytes(conn.totalUp),
+                          ),
+                          _MetricCard(
+                            width: width,
+                            icon: Icons.arrow_downward_rounded,
+                            iconColor: AppTheme.primaryEmerald,
+                            label: s.download,
+                            value: formatSpeed(conn.downSpeed),
+                            subValue: formatBytes(conn.totalDown),
+                          ),
+                          _MetricCard(
+                            width: width,
+                            icon: Icons.speed_rounded,
+                            iconColor: AppTheme.accentAmber,
+                            label: s.latency,
+                            value: conn.testingDelay
+                                ? '...'
+                                : conn.latencyMs != null
+                                    ? '${conn.latencyMs} ms'
+                                    : s.notTested,
+                            subValue: s.test,
+                            onTap: isConnected
+                                ? () => ref
+                                    .read(connectionProvider.notifier)
+                                    .testActiveDelay()
+                                : null,
+                          ),
+                          _MetricCard(
+                            width: width,
+                            icon: Icons.travel_explore_rounded,
+                            iconColor: cs.primary,
+                            label: s.exitIp,
+                            value: conn.testingIp
+                                ? '...'
+                                : (conn.exitIp ?? s.notTested),
+                            subValue: s.verifyIp,
+                            onTap: isConnected
+                                ? () => ref
+                                    .read(connectionProvider.notifier)
+                                    .verifyExitIp()
+                                : null,
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MetricCard extends StatelessWidget {
+  const _MetricCard({
+    required this.width,
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.value,
+    required this.subValue,
+    this.onTap,
+  });
+
+  final double width;
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final String value;
+  final String subValue;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: width,
+      child: Card(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(icon, size: 16, color: iconColor),
+                    const SizedBox(width: 6),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: AppTheme.monoFont,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subValue,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: onTap != null ? cs.primary : cs.onSurfaceVariant,
+                    fontWeight: onTap != null ? FontWeight.w600 : FontWeight.normal,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

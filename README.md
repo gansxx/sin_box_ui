@@ -1,0 +1,100 @@
+# SingBox UI
+
+参照 **Hiddify** 设计的跨平台 `sing-box` Flutter 客户端（当前聚焦 **Windows** 与 **Android**）。
+
+A Hiddify-inspired cross-platform `sing-box` client built with **Flutter** for **Windows** and **Android**.
+
+## 特性 / Features
+
+- **现代 UI（Hiddify 风格）**：Material 3 深浅色主题、中英文切换、桌面端 `NavigationRail` / 移动端 `NavigationBar` 自适应布局、带呼吸灯动效的一键连接按钮与实时速率/流量/延迟/出口 IP 仪表盘。
+- **多协议链接与订阅解析**：支持 `VLESS`（含 `XTLS-Reality` / `uTLS` / `xtls-rprx-vision`）、`VMess`、`Trojan`、`Shadowsocks (SIP002 & Legacy)`、`Hysteria2`、`TUIC`、Base64 订阅链接以及原生 `sing-box` JSON。
+- **原生 `sing-box 1.14.x` 内核配置生成**：采用新版类型化 DNS (`type: udp` / `type: https`)、`route.default_domain_resolver` 和规则动作 (`sniff` / `hijack-dns` / `reject`)，无已废弃字段。
+- **Windows 双模式**：
+  - **系统代理**：自动备份并写入 Windows 注册表，调用 `wininet.dll` `InternetSetOptionW` 即时生效，断开/退出时自动恢复。
+  - **TUN / VPN 模式**（需管理员权限）与 **仅代理模式**（`127.0.0.1:10808` mixed）。
+- **Android 原生 VPN 隧道**：
+  - 内置 `SingBoxVpnService`（`FOREGROUND_SERVICE_SPECIAL_USE` 前台服务 + `addDisallowedApplication` 防回环），拉起 `libsingbox.so` 并通过 `hev-socks5-tunnel.aar` (`2.21.0`) 将 TUN 流量与 DNS 转发至本地 `sing-box`。
+- **Clash API 诊断**：节点延迟测速、节点热切换、路由模式热切换（规则/全局/直连）、实时日志筛选与导出、活跃连接监控、配置 JSON 预览。
+- **GitHub 自更新**：
+  - 源码/Git 仓库运行时自动检查 `origin/<branch>` 提交差异并展示待更新 commits；若存在未提交修改会阻止覆盖，支持安全的 `git pull --ff-only` 后重启。
+  - 打包发行版自动查询 GitHub Releases API（`gansxx/sin_box_ui`），展示更新说明与对应平台下载链接。
+
+## 架构 / Architecture
+
+```text
+lib/
+  core/
+    config/app_build_info.dart          # 版本、GitHub 仓库信息
+    l10n/app_strings.dart               # 中英文文案
+    theme/app_theme.dart                # Hiddify 风格 Material 3 主题
+    utils/formatters.dart               # 速率/流量/时长格式化
+  features/
+    config/services/singbox_config_generator.dart
+    core/services/
+      clash_api_client.dart             # Clash API 客户端 + 代理出口 IP 验证
+      core_engine.dart                  # WindowsCoreEngine / AndroidCoreEngine
+      windows_proxy_service.dart        # 注册表系统代理 + wininet.dll 刷新
+    home/home_screen.dart
+    logs/logs_screen.dart
+    profile/
+      models/proxy_node.dart
+      services/uri_parser.dart
+      profiles_screen.dart
+    proxies/proxies_screen.dart
+    settings/
+      models/app_settings.dart
+      settings_screen.dart
+    state/app_providers.dart            # Riverpod 状态管理
+    update/services/self_update_service.dart
+android/app/src/main/kotlin/com/gansxx/sin_box_ui/
+  MainActivity.kt                       # MethodChannel / EventChannel + VPN 授权
+  SingBoxVpnService.kt                  # VpnService + libsingbox.so + hev-socks5-tunnel
+  VpnEventBus.kt                        # 线程安全事件总线
+scripts/
+  fetch_cores.ps1                       # Windows 一键下载核心二进制
+  fetch_cores.sh                        # CI/Linux/macOS 一键下载 Android 核心二进制
+```
+
+## 快速开始 / Getting Started
+
+仓库本身不提交大型二进制文件（`sing-box.exe`、`libsingbox.so`、`hev-socks5-tunnel.aar` 已加入 `.gitignore`）。
+
+### 1. 下载内核依赖 / Fetch Core Binaries
+
+Windows (PowerShell):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\fetch_cores.ps1
+```
+
+Linux / macOS (Android binaries):
+```bash
+bash scripts/fetch_cores.sh
+```
+
+### 2. 安装依赖并测试 / Install & Test
+
+```bash
+flutter pub get
+flutter analyze
+flutter test
+```
+
+### 3. 构建 / Build
+
+Windows:
+```powershell
+flutter build windows --release
+# 输出位于 build/windows/x64/runner/Release/ (已自动打包 sing-box.exe)
+```
+
+Android:
+```bash
+flutter build apk --release
+# 或按架构拆分：
+flutter build apk --release --split-per-abi
+```
+
+## GitHub Actions
+
+- **`.github/workflows/ci.yml`**：每次 push / PR 到 `main` 时自动执行 `flutter analyze`、`flutter test`、Windows x64 构建与 Android APK 构建并上传 artifacts。
+- **`.github/workflows/release.yml`**：推送 `v*` 标签或手动触发 `workflow_dispatch` 时，自动构建 Windows 便携压缩包与 Android APKs（universal / arm64-v8a / x86_64）并发布到 GitHub Releases。

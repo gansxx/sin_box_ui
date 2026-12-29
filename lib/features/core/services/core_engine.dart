@@ -1,0 +1,426 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../../settings/models/app_settings.dart';
+import 'windows_proxy_service.dart';
+
+enum CoreConnectionState {
+  disconnected,
+  connecting,
+  connected,
+  disconnecting,
+  error,
+}
+
+class CoreLogEntry {
+  const CoreLogEntry({
+    required this.timestamp,
+    required this.level,
+    required this.message,
+  });
+
+  final DateTime timestamp;
+  final String level; // debug, info, warn, error
+  final String message;
+
+  static CoreLogEntry parse(String rawLine) {
+    final lower = rawLine.toLowerCase();
+    String level = 'info';
+    if (lower.contains('error') || lower.contains('fatal') || lower.contains('panic')) {
+      level = 'error';
+    } else if (lower.contains('warn')) {
+      level = 'warn';
+    } else if (lower.contains('debug') || lower.contains('trace')) {
+      level = 'debug';
+    }
+    return CoreLogEntry(
+      timestamp: DateTime.now(),
+      level: level,
+      message: rawLine.trim(),
+    );
+  }
+}
+
+class NativeStatsEvent {
+  const NativeStatsEvent({
+    required this.txBytes,
+    required this.rxBytes,
+  });
+
+  final int txBytes;
+  final int rxBytes;
+}
+
+abstract class CoreEngine {
+  Stream<CoreConnectionState> get stateStream;
+  Stream<CoreLogEntry> get logStream;
+  Stream<NativeStatsEvent> get nativeStatsStream;
+
+  Future<void> start({
+    required String configJson,
+    required AppSettings settings,
+  });
+
+  Future<void> stop();
+
+  Future<String?> checkConfig(String configJson);
+
+  Future<String> getCoreVersion();
+
+  void dispose();
+}
+
+CoreEngine createPlatformCoreEngine() {
+  if (Platform.isAndroid) {
+    return AndroidCoreEngine();
+  }
+  return WindowsCoreEngine();
+}
+
+class WindowsCoreEngine implements CoreEngine {
+  final _stateController = StreamController<CoreConnectionState>.broadcast();
+  final _logController = StreamController<CoreLogEntry>.broadcast();
+  final _statsController = StreamController<NativeStatsEvent>.broadcast();
+
+  Process? _process;
+  StreamSubscription<String>? _stdoutSub;
+  StreamSubscription<String>? _stderrSub;
+  bool _stopping = false;
+
+  @override
+  Stream<CoreConnectionState> get stateStream => _stateController.stream;
+
+  @override
+  Stream<CoreLogEntry> get logStream => _logController.stream;
+
+  @override
+  Stream<NativeStatsEvent> get nativeStatsStream => _statsController.stream;
+
+  void _log(String msg, {String level = 'info'}) {
+    if (!_logController.isClosed) {
+      _logController.add(
+        CoreLogEntry(timestamp: DateTime.now(), level: level, message: msg),
+      );
+    }
+  }
+
+  Future<String> _resolveBinaryPath() async {
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    final candidates = <String>[
+      p.join(exeDir, 'sing-box.exe'),
+      p.join(exeDir, 'bin', 'sing-box.exe'),
+      p.join(Directory.current.path, 'assets', 'bin', 'windows', 'sing-box.exe'),
+    ];
+    for (final candidate in candidates) {
+      if (await File(candidate).exists()) {
+        return candidate;
+      }
+    }
+    return 'sing-box.exe';
+  }
+
+  Future<File> _writeConfigFile(String configJson) async {
+    final dir = await getApplicationSupportDirectory();
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final file = File(p.join(dir.path, 'sing-box-config.json'));
+    await file.writeAsString(configJson);
+    return file;
+  }
+
+  @override
+  Future<String?> checkConfig(String configJson) async {
+    final bin = await _resolveBinaryPath();
+    final file = await _writeConfigFile(configJson);
+    try {
+      final result = await Process.run(bin, ['check', '-c', file.path]);
+      if (result.exitCode == 0) return null;
+      final err = '${result.stderr}\n${result.stdout}'.trim();
+      return err.isEmpty ? 'sing-box check failed (exit ${result.exitCode})' : err;
+    } catch (e) {
+      return 'Failed to run $bin: $e';
+    }
+  }
+
+  @override
+  Future<String> getCoreVersion() async {
+    final bin = await _resolveBinaryPath();
+    try {
+      final result = await Process.run(bin, ['version']);
+      if (result.exitCode == 0) {
+        final firstLine = result.stdout.toString().split(RegExp(r'\r?\n')).first.trim();
+        return firstLine.isNotEmpty ? firstLine : 'sing-box';
+      }
+    } catch (_) {}
+    return 'unknown';
+  }
+
+  @override
+  Future<void> start({
+    required String configJson,
+    required AppSettings settings,
+  }) async {
+    await stop();
+    _stopping = false;
+    _stateController.add(CoreConnectionState.connecting);
+
+    final bin = await _resolveBinaryPath();
+    final configFile = await _writeConfigFile(configJson);
+    _log('Using core binary: $bin');
+
+    final checkResult = await Process.run(bin, ['check', '-c', configFile.path]);
+    if (checkResult.exitCode != 0) {
+      final err = '${checkResult.stderr}\n${checkResult.stdout}'.trim();
+      _log('Config validation failed: $err', level: 'error');
+      _stateController.add(CoreConnectionState.error);
+      throw StateError(err.isEmpty ? 'Invalid sing-box configuration' : err);
+    }
+
+    final proc = await Process.start(bin, ['run', '-c', configFile.path]);
+    _process = proc;
+    bool exitedEarly = false;
+    int? exitCode;
+
+    _stdoutSub = proc.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+      if (line.trim().isNotEmpty && !_logController.isClosed) {
+        _logController.add(CoreLogEntry.parse(line));
+      }
+    });
+    _stderrSub = proc.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+      if (line.trim().isNotEmpty && !_logController.isClosed) {
+        _logController.add(CoreLogEntry.parse(line));
+      }
+    });
+
+    unawaited(proc.exitCode.then((code) async {
+      exitedEarly = true;
+      exitCode = code;
+      if (!_stopping && identical(_process, proc)) {
+        _log('sing-box exited unexpectedly with code $code', level: 'error');
+        await WindowsProxyService.restore();
+        _process = null;
+        if (!_stateController.isClosed) {
+          _stateController.add(CoreConnectionState.error);
+        }
+      }
+    }));
+
+    // Wait until mixed inbound listens on 127.0.0.1:mixedPort (up to 6s).
+    final deadline = DateTime.now().add(const Duration(seconds: 6));
+    bool ready = false;
+    while (DateTime.now().isBefore(deadline)) {
+      if (exitedEarly) break;
+      try {
+        final socket = await Socket.connect(
+          '127.0.0.1',
+          settings.mixedPort,
+          timeout: const Duration(milliseconds: 300),
+        );
+        socket.destroy();
+        ready = true;
+        break;
+      } catch (_) {
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+      }
+    }
+
+    if (!ready) {
+      await stop();
+      _stateController.add(CoreConnectionState.error);
+      throw StateError(
+        exitedEarly
+            ? 'sing-box exited early (code $exitCode). Check logs for details.'
+            : 'Timed out waiting for 127.0.0.1:${settings.mixedPort}',
+      );
+    }
+
+    if (settings.serviceMode == ServiceMode.systemProxy) {
+      await WindowsProxyService.enable(settings.mixedPort);
+      _log('System proxy enabled -> 127.0.0.1:${settings.mixedPort}');
+    } else if (settings.serviceMode == ServiceMode.vpn) {
+      _log('TUN mode active (requires Administrator privileges on Windows).');
+    } else {
+      _log('Proxy-only mode listening on 127.0.0.1:${settings.mixedPort}');
+    }
+
+    _stateController.add(CoreConnectionState.connected);
+  }
+
+  @override
+  Future<void> stop() async {
+    _stopping = true;
+    final proc = _process;
+    _process = null;
+
+    if (proc != null && !_stateController.isClosed) {
+      _stateController.add(CoreConnectionState.disconnecting);
+    }
+
+    await WindowsProxyService.restore();
+    await _stdoutSub?.cancel();
+    await _stderrSub?.cancel();
+    _stdoutSub = null;
+    _stderrSub = null;
+
+    if (proc != null) {
+      proc.kill(ProcessSignal.sigterm);
+      try {
+        await proc.exitCode.timeout(const Duration(seconds: 2));
+      } catch (_) {
+        proc.kill(ProcessSignal.sigkill);
+      }
+      _log('sing-box core stopped.');
+    }
+
+    if (!_stateController.isClosed) {
+      _stateController.add(CoreConnectionState.disconnected);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_process != null) {
+      unawaited(stop());
+    }
+    _stateController.close();
+    _logController.close();
+    _statsController.close();
+  }
+}
+
+class AndroidCoreEngine implements CoreEngine {
+  AndroidCoreEngine() {
+    _eventSub = _eventChannel.receiveBroadcastStream().listen((dynamic event) {
+      if (event is! Map) return;
+      final type = event['type']?.toString();
+      switch (type) {
+        case 'state':
+          final state = event['state']?.toString();
+          _stateController.add(_mapState(state));
+        case 'log':
+          final msg = event['message']?.toString() ?? '';
+          if (msg.isNotEmpty) {
+            _logController.add(CoreLogEntry.parse(msg));
+          }
+        case 'stats':
+          final tx = (event['txBytes'] as num?)?.toInt() ?? 0;
+          final rx = (event['rxBytes'] as num?)?.toInt() ?? 0;
+          _statsController.add(NativeStatsEvent(txBytes: tx, rxBytes: rx));
+      }
+    });
+  }
+
+  static const MethodChannel _methodChannel =
+      MethodChannel('com.gansxx.sinboxui/vpn');
+  static const EventChannel _eventChannel =
+      EventChannel('com.gansxx.sinboxui/events');
+
+  final _stateController = StreamController<CoreConnectionState>.broadcast();
+  final _logController = StreamController<CoreLogEntry>.broadcast();
+  final _statsController = StreamController<NativeStatsEvent>.broadcast();
+  StreamSubscription<dynamic>? _eventSub;
+
+  CoreConnectionState _mapState(String? value) {
+    switch (value) {
+      case 'connecting':
+        return CoreConnectionState.connecting;
+      case 'connected':
+        return CoreConnectionState.connected;
+      case 'disconnecting':
+        return CoreConnectionState.disconnecting;
+      case 'error':
+        return CoreConnectionState.error;
+      default:
+        return CoreConnectionState.disconnected;
+    }
+  }
+
+  @override
+  Stream<CoreConnectionState> get stateStream => _stateController.stream;
+
+  @override
+  Stream<CoreLogEntry> get logStream => _logController.stream;
+
+  @override
+  Stream<NativeStatsEvent> get nativeStatsStream => _statsController.stream;
+
+  @override
+  Future<void> start({
+    required String configJson,
+    required AppSettings settings,
+  }) async {
+    _stateController.add(CoreConnectionState.connecting);
+    final mode = settings.serviceMode == ServiceMode.proxyOnly
+        ? 'proxyOnly'
+        : 'vpn';
+    try {
+      final result = await _methodChannel.invokeMethod<bool>('startVpn', {
+        'configJson': configJson,
+        'socksPort': settings.mixedPort,
+        'mtu': settings.mtu,
+        'ipv6': settings.enableIpv6,
+        'mode': mode,
+      });
+      if (result != true) {
+        _stateController.add(CoreConnectionState.disconnected);
+      }
+    } on PlatformException catch (e) {
+      _logController.add(
+        CoreLogEntry(
+          timestamp: DateTime.now(),
+          level: 'error',
+          message: 'Android VPN error: ${e.message ?? e.code}',
+        ),
+      );
+      _stateController.add(CoreConnectionState.error);
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    await _methodChannel.invokeMethod<void>('stopVpn');
+  }
+
+  @override
+  Future<String?> checkConfig(String configJson) async {
+    try {
+      final result = await _methodChannel.invokeMethod<String>(
+        'checkConfig',
+        {'configJson': configJson},
+      );
+      return (result == null || result.isEmpty) ? null : result;
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
+  @override
+  Future<String> getCoreVersion() async {
+    try {
+      final result = await _methodChannel.invokeMethod<String>('getCoreVersion');
+      if (result != null && result.isNotEmpty) return result;
+    } catch (_) {}
+    return 'unknown';
+  }
+
+  @override
+  void dispose() {
+    _eventSub?.cancel();
+    _stateController.close();
+    _logController.close();
+    _statsController.close();
+  }
+}
