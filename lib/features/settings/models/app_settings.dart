@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../../routing/models/dns_config.dart';
 import '../../routing/models/route_rule.dart';
 
 enum ServiceMode {
@@ -92,6 +93,16 @@ class AppSettings {
     this.customDirectDomains = const [],
     this.customBlockDomains = const [],
     this.routeRules = const [],
+    this.dnsServers = const [],
+    this.dnsRules = const [],
+    this.dnsFinal = 'dns_remote',
+    this.dnsStrategy = DnsStrategy.ipv4Only,
+    this.dnsDisableCache = false,
+    this.dnsReverseMapping = true,
+    this.ruleSets = const [],
+    this.routeFinal = 'proxy',
+    this.defaultDomainResolver = 'dns_direct',
+    this.autoDetectInterface = true,
     this.autoConnect = false,
     this.analyticsEnabled = true,
   });
@@ -99,6 +110,8 @@ class AppSettings {
   factory AppSettings.defaults() => AppSettings(
         serviceMode: ServiceMode.defaultForPlatform(),
         routeRules: RouteRulePresets.defaultRules(),
+        dnsServers: DnsServerConfig.defaults(),
+        dnsRules: DnsRulePresets.defaultRules(),
       );
 
   final ServiceMode serviceMode;
@@ -120,8 +133,27 @@ class AppSettings {
   final List<String> customDirectDomains;
   final List<String> customBlockDomains;
   final List<RouteRule> routeRules;
+  final List<DnsServerConfig> dnsServers;
+  final List<DnsRule> dnsRules;
+  final String dnsFinal;
+  final DnsStrategy dnsStrategy;
+  final bool dnsDisableCache;
+  final bool dnsReverseMapping;
+  final List<RuleSetConfig> ruleSets;
+  final String routeFinal;
+  final String defaultDomainResolver;
+  final bool autoDetectInterface;
   final bool autoConnect;
   final bool analyticsEnabled;
+
+  /// Effective DNS server list (falls back cleanly to `remoteDns`/`directDns`
+  /// when constructed via const `AppSettings()` without explicit `dnsServers`).
+  List<DnsServerConfig> get effectiveDnsServers => dnsServers.isNotEmpty
+      ? dnsServers
+      : DnsServerConfig.defaults(
+          remoteDns: remoteDns,
+          directDns: directDns,
+        );
 
   AppSettings copyWith({
     ServiceMode? serviceMode,
@@ -143,6 +175,16 @@ class AppSettings {
     List<String>? customDirectDomains,
     List<String>? customBlockDomains,
     List<RouteRule>? routeRules,
+    List<DnsServerConfig>? dnsServers,
+    List<DnsRule>? dnsRules,
+    String? dnsFinal,
+    DnsStrategy? dnsStrategy,
+    bool? dnsDisableCache,
+    bool? dnsReverseMapping,
+    List<RuleSetConfig>? ruleSets,
+    String? routeFinal,
+    String? defaultDomainResolver,
+    bool? autoDetectInterface,
     bool? autoConnect,
     bool? analyticsEnabled,
   }) {
@@ -166,6 +208,17 @@ class AppSettings {
       customDirectDomains: customDirectDomains ?? this.customDirectDomains,
       customBlockDomains: customBlockDomains ?? this.customBlockDomains,
       routeRules: routeRules ?? this.routeRules,
+      dnsServers: dnsServers ?? this.dnsServers,
+      dnsRules: dnsRules ?? this.dnsRules,
+      dnsFinal: dnsFinal ?? this.dnsFinal,
+      dnsStrategy: dnsStrategy ?? this.dnsStrategy,
+      dnsDisableCache: dnsDisableCache ?? this.dnsDisableCache,
+      dnsReverseMapping: dnsReverseMapping ?? this.dnsReverseMapping,
+      ruleSets: ruleSets ?? this.ruleSets,
+      routeFinal: routeFinal ?? this.routeFinal,
+      defaultDomainResolver:
+          defaultDomainResolver ?? this.defaultDomainResolver,
+      autoDetectInterface: autoDetectInterface ?? this.autoDetectInterface,
       autoConnect: autoConnect ?? this.autoConnect,
       analyticsEnabled: analyticsEnabled ?? this.analyticsEnabled,
     );
@@ -191,12 +244,25 @@ class AppSettings {
         'customDirectDomains': customDirectDomains,
         'customBlockDomains': customBlockDomains,
         'routeRules': routeRules.map((e) => e.toJson()).toList(),
+        'dnsServers': effectiveDnsServers.map((e) => e.toJson()).toList(),
+        'dnsRules': dnsRules.map((e) => e.toJson()).toList(),
+        'dnsFinal': dnsFinal,
+        'dnsStrategy': dnsStrategy.singBoxValue,
+        'dnsDisableCache': dnsDisableCache,
+        'dnsReverseMapping': dnsReverseMapping,
+        'ruleSets': ruleSets.map((e) => e.toJson()).toList(),
+        'routeFinal': routeFinal,
+        'defaultDomainResolver': defaultDomainResolver,
+        'autoDetectInterface': autoDetectInterface,
         'autoConnect': autoConnect,
         'analyticsEnabled': analyticsEnabled,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
     final bypassLan = json['bypassLan'] as bool? ?? true;
+    final enableIpv6 = json['enableIpv6'] as bool? ?? false;
+    final remoteDns = json['remoteDns'] as String? ?? '1.1.1.1';
+    final directDns = json['directDns'] as String? ?? '223.5.5.5';
     final directDomains = (json['customDirectDomains'] as List? ?? const [])
         .map((e) => e.toString())
         .toList();
@@ -233,6 +299,34 @@ class AppSettings {
       ];
     }
 
+    final parsedDnsServers = json['dnsServers'] is List
+        ? (json['dnsServers'] as List)
+            .whereType<Map>()
+            .map((e) => DnsServerConfig.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : DnsServerConfig.defaults(
+            remoteDns: remoteDns,
+            directDns: directDns,
+          );
+
+    final parsedDnsRules = json['dnsRules'] is List
+        ? (json['dnsRules'] as List)
+            .whereType<Map>()
+            .map((e) => DnsRule.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : DnsRulePresets.defaultRules();
+
+    final parsedRuleSets = json['ruleSets'] is List
+        ? (json['ruleSets'] as List)
+            .whereType<Map>()
+            .map((e) => RuleSetConfig.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <RuleSetConfig>[];
+
+    final dnsStrategy = json['dnsStrategy'] is String
+        ? DnsStrategy.fromString(json['dnsStrategy'] as String)
+        : (enableIpv6 ? DnsStrategy.preferIpv4 : DnsStrategy.ipv4Only);
+
     return AppSettings(
       serviceMode: ServiceMode.fromString(json['serviceMode'] as String?),
       routingMode: RoutingMode.fromString(json['routingMode'] as String?),
@@ -241,7 +335,7 @@ class AppSettings {
       mixedPort: (json['mixedPort'] as num?)?.toInt() ?? 10808,
       clashApiPort: (json['clashApiPort'] as num?)?.toInt() ?? 9090,
       bypassLan: bypassLan,
-      enableIpv6: json['enableIpv6'] as bool? ?? false,
+      enableIpv6: enableIpv6,
       strictRoute: json['strictRoute'] as bool? ?? true,
       mtu: (json['mtu'] as num?)?.toInt() ?? 8500,
       tunStack: TunStack.fromString(json['tunStack'] as String?),
@@ -249,12 +343,34 @@ class AppSettings {
           ? (json['tunInterfaceName'] as String).trim()
           : 'singbox-tun',
       tunAutoRoute: json['tunAutoRoute'] as bool? ?? true,
-      remoteDns: json['remoteDns'] as String? ?? '1.1.1.1',
-      directDns: json['directDns'] as String? ?? '223.5.5.5',
+      remoteDns: remoteDns,
+      directDns: directDns,
       logLevel: json['logLevel'] as String? ?? 'info',
       customDirectDomains: directDomains,
       customBlockDomains: blockDomains,
       routeRules: parsedRules,
+      dnsServers: parsedDnsServers.isNotEmpty
+          ? parsedDnsServers
+          : DnsServerConfig.defaults(
+              remoteDns: remoteDns,
+              directDns: directDns,
+            ),
+      dnsRules: parsedDnsRules,
+      dnsFinal: (json['dnsFinal'] as String?)?.trim().isNotEmpty == true
+          ? (json['dnsFinal'] as String).trim()
+          : 'dns_remote',
+      dnsStrategy: dnsStrategy,
+      dnsDisableCache: json['dnsDisableCache'] as bool? ?? false,
+      dnsReverseMapping: json['dnsReverseMapping'] as bool? ?? true,
+      ruleSets: parsedRuleSets,
+      routeFinal: (json['routeFinal'] as String?)?.trim().isNotEmpty == true
+          ? (json['routeFinal'] as String).trim()
+          : 'proxy',
+      defaultDomainResolver:
+          (json['defaultDomainResolver'] as String?)?.trim().isNotEmpty == true
+              ? (json['defaultDomainResolver'] as String).trim()
+              : 'dns_direct',
+      autoDetectInterface: json['autoDetectInterface'] as bool? ?? true,
       autoConnect: json['autoConnect'] as bool? ?? false,
       analyticsEnabled: json['analyticsEnabled'] as bool? ?? true,
     );

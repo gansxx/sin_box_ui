@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SingBox UI v1.3.0 — 工作成果展示 &amp; debug.exe 手动测试 Dashboard</title>
+  <style>
+    :root {
+      --bg: #f6f7fb;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #4f46e5;
+      --primary-soft: #eef2ff;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --blue: #2563eb;
+      --blue-soft: #eff6ff;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.55;
+    }
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+    .topbar-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #10b981, #4f46e5);
+      color: #fff;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .brand p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      background: var(--surface-2);
+      padding: 4px;
+      border-radius: 10px;
+    }
+    .tab-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+    .tab-btn.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .kpi-label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 800;
+      margin: 6px 0 2px;
+      font-family: var(--mono);
+    }
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .section-title {
+      font-size: 15px;
+      font-weight: 800;
+      margin: 22px 0 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .deliverables {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 14px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      font-family: var(--mono);
+      white-space: nowrap;
+    }
+    .badge-pass { background: var(--emerald-soft); color: var(--emerald); }
+    .badge-warn { background: var(--amber-soft); color: var(--amber); }
+    .badge-fail { background: var(--red-soft); color: var(--red); }
+    .badge-info { background: var(--blue-soft); color: var(--blue); }
+    .badge-primary { background: var(--primary-soft); color: var(--primary); }
+    .card h3 {
+      margin: 8px 0 6px;
+      font-size: 15px;
+    }
+    .card ul {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: #334155;
+    }
+    .card li { margin: 4px 0; }
+    code, pre {
+      font-family: var(--mono);
+    }
+    code.inline {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 12px;
+    }
+    .arch-wrap {
+      overflow-x: auto;
+      padding: 8px 0;
+    }
+    .conn-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #94a3b8;
+      display: inline-block;
+    }
+    .dot.live { background: var(--emerald); box-shadow: 0 0 0 3px var(--emerald-soft); }
+    .dot.off { background: var(--amber); }
+    input[type="text"], input[type="number"], select {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      background: #fff;
+      color: var(--text);
+      font-family: var(--mono);
+    }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover { background: var(--surface-2); }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .btn-primary:hover { background: #4338ca; }
+    .btn-emerald {
+      background: var(--emerald);
+      border-color: var(--emerald);
+      color: #fff;
+    }
+    .btn-emerald:hover { background: #047857; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; }
+    .params-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .field label {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .field input { width: 100%; }
+    .filters {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 14px 0;
+      align-items: center;
+    }
+    .check-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+    .check-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .check-title {
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .check-summary {
+      margin: 8px 0;
+      font-size: 13px;
+      color: #334155;
+    }
+    .recs {
+      background: var(--surface-2);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12px;
+      color: #1e293b;
+      margin-top: 8px;
+    }
+    .recs li { margin: 3px 0; }
+    details { margin-top: 10px; }
+    summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--primary);
+      user-select: none;
+    }
+    pre.json-box {
+      margin: 8px 0 0;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      overflow-x: auto;
+      max-height: 320px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      padding: 10px 12px;
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-2);
+      font-size: 12px;
+      color: #334155;
+      font-weight: 700;
+    }
+    .alert {
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 12px;
+      margin-top: 10px;
+      border: 1px solid;
+    }
+    .alert-amber { background: var(--amber-soft); border-color: #fde68a; color: #92400e; }
+    .alert-emerald { background: var(--emerald-soft); border-color: #a7f3d0; color: #065f46; }
+    .alert-red { background: var(--red-soft); border-color: #fecaca; color: #991b1b; }
+    .mini-table { font-size: 12px; margin-top: 8px; }
+    .mini-table th, .mini-table td { padding: 6px 8px; }
+    .muted { color: var(--muted); }
+    .footer {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 20px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">SB</div>
+        <div>
+          <h1>SingBox UI v1.3.0</h1>
+          <p>工作成果全景 · debug.exe 手动测试 Dashboard · 已知问题诊断范围文档</p>
+        </div>
+      </div>
+      <nav class="tabs">
+        <button class="tab-btn active" data-tab="showcase">本次工作成果</button>
+        <button class="tab-btn" data-tab="dashboard">debug.exe 手动测试</button>
+        <button class="tab-btn" data-tab="docs">已知问题范围文档</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== TAB 1: WORK SHOWCASE ==================== -->
+    <section id="panel-showcase" class="panel active">
+      <div class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label">PostHog 项目与 Survey</div>
+          <div class="kpi-value" style="color:var(--emerald)">LIVE</div>
+          <div class="kpi-sub"><code>proj_fb639d2f1a</code> · <code>surv_79dca6f8e3304838</code></div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">sing-box 原生对齐版本</div>
+          <div class="kpi-value" style="color:var(--primary)">1.14.12</div>
+          <div class="kpi-sub">DNS / Route / Rule-Sets 零废弃警告</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">独立诊断器 debug.exe</div>
+          <div class="kpi-value">10 项</div>
+          <div class="kpi-sub">原生 C++17 · CLI / JSON / HTTP Server</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">仓库状态</div>
+          <div class="kpi-value" style="color:var(--emerald)">v1.3.0</div>
+          <div class="kpi-sub"><code>gansxx/sin_box_ui</code> · zero-secret</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title" style="margin-top:0">整体架构图（Zero-Secret 遥测 + 原生 DNS/Route + debug.exe）</div>
+        <div class="arch-wrap">
+          <svg viewBox="0 0 980 220" width="100%" height="220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SingBox UI v1.3.0 Architecture">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+              </marker>
+            </defs>
+            <rect x="20" y="30" width="210" height="160" rx="14" fill="#eef2ff" stroke="#818cf8" stroke-width="1.5"/>
+            <text x="125" y="60" text-anchor="middle" font-size="14" font-weight="700" fill="#1e1b4b">SingBox UI (Flutter)</text>
+            <text x="125" y="84" text-anchor="middle" font-size="11" fill="#4338ca">订阅组内手动切换节点</text>
+            <text x="125" y="104" text-anchor="middle" font-size="11" fill="#4338ca">连接/切换自动测延迟&amp;连通</text>
+            <text x="125" y="124" text-anchor="middle" font-size="11" fill="#4338ca">3-Tab: Route / DNS / Rule-Set</text>
+            <text x="125" y="144" text-anchor="middle" font-size="11" fill="#4338ca">phc_ 公钥元数据 (零密钥)</text>
+            <text x="125" y="168" text-anchor="middle" font-size="10" fill="#6366f1">lib/ + Windows/Android</text>
+
+            <line x1="230" y1="68" x2="310" y2="55" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+            <line x1="230" y1="115" x2="310" y2="115" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+            <line x1="230" y1="160" x2="310" y2="170" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+
+            <rect x="315" y="18" width="290" height="62" rx="12" fill="#ecfdf5" stroke="#34d399" stroke-width="1.5"/>
+            <text x="460" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="#065f46">CF Worker S2S 代理</text>
+            <text x="460" y="61" text-anchor="middle" font-size="11" fill="#047857">sin-box-ui-analytics (隐藏绑定 phk_)</text>
+
+            <rect x="315" y="90" width="290" height="58" rx="12" fill="#fffbeb" stroke="#fbbf24" stroke-width="1.5"/>
+            <text x="460" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">sing-box 1.14.12 Core</text>
+            <text x="460" y="133" text-anchor="middle" font-size="11" fill="#b45309">dns.servers/rules + route.rules + rule_set</text>
+
+            <rect x="315" y="158" width="290" height="50" rx="12" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.5"/>
+            <text x="460" y="180" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">独立诊断器 debug.exe (C++17)</text>
+            <text x="460" y="197" text-anchor="middle" font-size="11" fill="#1d4ed8">10 项探针 + 127.0.0.1:17890 HTTP API</text>
+
+            <line x1="605" y1="49" x2="685" y2="49" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+            <line x1="605" y1="119" x2="685" y2="119" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+            <line x1="605" y1="183" x2="685" y2="183" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+
+            <rect x="690" y="18" width="265" height="62" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+            <text x="822" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Analyze PostHog Cloud Run</text>
+            <text x="822" y="61" text-anchor="middle" font-size="11" fill="#475569">Capture &amp; Survey 需求队列 (GCS/BQ)</text>
+
+            <rect x="690" y="90" width="265" height="58" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+            <text x="822" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Windows Wintun / Android VPN</text>
+            <text x="822" y="133" text-anchor="middle" font-size="11" fill="#475569">Clash API + 系统代理/TUN 双栈管控</text>
+
+            <rect x="690" y="158" width="265" height="50" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+            <text x="822" y="180" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">HTML 手动测试 Dashboard</text>
+            <text x="822" y="197" text-anchor="middle" font-size="11" fill="#475569">离线快照 + 实时 API + 范围文档</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="section-title">6 项交付物明细</div>
+      <div class="deliverables">
+        <div class="card">
+          <span class="badge badge-pass">1 · 已上线验证</span>
+          <h3>PostHog 公钥申请、填入与 Survey 实测</h3>
+          <ul>
+            <li>项目 ID：<code class="inline">proj_fb639d2f1a</code>（<code class="inline">app_id: sin-box-ui</code>）</li>
+            <li>公开 Project Token：<code class="inline">phc_0a042974c6e3c5c7ada020dc</code>（已填入 <code class="inline">AppBuildInfo</code>）</li>
+            <li>写入密钥 <code class="inline">phk_...</code> 仅绑定 Cloudflare Worker Secret <code class="inline">POSTHOG_INGEST_API_KEY</code>，仓库零密钥。</li>
+            <li>实测 <code class="inline">/health</code> → <code class="inline">configured: true</code></li>
+            <li>实测 <code class="inline">/api/surveys/active</code> → 激活问卷 <code class="inline">surv_79dca6f8e3304838</code></li>
+            <li>实测 <code class="inline">POST /api/capture</code> → HTTP 200（事件 <code class="inline">6d804ea5-4552-4dfc-a614-7f3538521de1</code>）</li>
+            <li>实测 <code class="inline">POST /api/surveys/responses</code> → 生成需求 <code class="inline">dem_ce2ab31d5c0647b5</code></li>
+          </ul>
+        </div>
+        <div class="card">
+          <span class="badge badge-pass">2 · 已完成</span>
+          <h3>订阅组内手动切换节点 &amp; 自动测延迟/连通性</h3>
+          <ul>
+            <li>每个订阅组卡片新增可展开的“展开节点并手动切换”面板，支持直接点选组内节点（首页亦新增快捷切换按钮）。</li>
+            <li>支持自动故障转移模式下手动锁定某节点，并提供一键“恢复自动”。</li>
+            <li>连接成功及手动切换节点后，自动并发调用 Clash API <code class="inline">/delay</code> 与代理出口探针（<code class="inline">gstatic/generate_204</code> + <code class="inline">cp.cloudflare.com</code> 回退 + <code class="inline">api.ipify.org</code> / <code class="inline">cdn-cgi/trace</code>）。</li>
+            <li>自动分批对组内其他节点测速并回写延迟颜色标识；首页展示实时连通性状态徽章。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <span class="badge badge-pass">3 · 已对齐 1.14.12</span>
+          <h3>分离式 DNS / Route 规则与共享 Rule-Sets</h3>
+          <ul>
+            <li>路由页升级为 3-Tab：<code class="inline">Route 路由</code>、<code class="inline">DNS 解析</code>、<code class="inline">Rule-Sets 规则集</code>。</li>
+            <li>支持 7 种类型化 DNS 服务器（<code class="inline">https</code>/<code class="inline">udp</code>/<code class="inline">tcp</code>/<code class="inline">tls</code>/<code class="inline">quic</code>/<code class="inline">h3</code>/<code class="inline">local</code>）与独立 <code class="inline">dns.rules</code>（<code class="inline">domain_suffix</code>、<code class="inline">domain_regex</code>、<code class="inline">rule_set</code>、<code class="inline">query_type</code>、<code class="inline">clash_mode</code>、<code class="inline">reject</code>/<code class="inline">predefined</code>）。</li>
+            <li>Route 规则补齐 <code class="inline">domain_regex</code>、<code class="inline">source_ip_cidr</code>、<code class="inline">port_range</code>、<code class="inline">network</code>、<code class="inline">process_path</code>、<code class="inline">clash_mode</code>、<code class="inline">invert</code> 及动作 <code class="inline">reject(method)</code>/<code class="inline">hijack-dns</code>/<code class="inline">sniff</code>/<code class="inline">resolve</code>。</li>
+            <li>严格移除 <code class="inline">independent_cache</code> 与 <code class="inline">dns.rules[].strategy</code>，通过真实 <code class="inline">sing-box.exe check</code> 零警告校验。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <span class="badge badge-pass">4 · 原生 C++17</span>
+          <h3>独立诊断工具 debug.exe</h3>
+          <ul>
+            <li>位于 <code class="inline">windows/debugger/</code>，CMake 随 Windows Release 自动构建并打包（CI/Release 同步校验）。</li>
+            <li>内置 10 项真实网络/系统探针：RFC 1035 UDP DNS 对比、直连 vs 代理与污染检测、多虚拟网卡与默认路由表、1200B RFC 9000 QUIC v1 Initial 握手、SNTP/HTTPS 时钟偏移、ICMP DF MTU 阶梯、IPv6 黑洞、注册表代理劫持与端口归属、TLS SNI ClientHello RST、sing-box/Clash API 健康检查。</li>
+            <li>支持 <code class="inline">--cli</code>、<code class="inline">--json</code>、<code class="inline">--serve --port 17890 --open</code>、<code class="inline">--catalog</code>；Flutter 日志页与设置页内置一键启动按钮。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <span class="badge badge-pass">5 · 零外链自包含</span>
+          <h3>HTML 工作展示 &amp; debug.exe 手动测试控制台</h3>
+          <ul>
+            <li>本文件即自包含报告（<code class="inline">docs/work_showcase_and_debug_dashboard.html</code>），并随构建自动复制为 <code class="inline">debug_dashboard.html</code>。</li>
+            <li>内嵌本机真实运行 <code class="inline">debug.exe --json</code> 的预采样快照，离线双击打开也可完整预览。</li>
+            <li>启动 <code class="inline">debug.exe --serve --open</code> 后，可在本页实时调整参数并单测或全量运行任意诊断项，导出 JSON 报告。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <span class="badge badge-primary">6 · 推送云端</span>
+          <h3>验证、零密钥审计与 GitHub 推送</h3>
+          <ul>
+            <li>已通过 <code class="inline">flutter analyze</code>（0 issue）、<code class="inline">flutter test</code>、真实 <code class="inline">sing-box.exe check</code> 零警告、<code class="inline">flutter build windows --release</code>。</li>
+            <li>已通过 <code class="inline">debug.exe --json</code> 与 <code class="inline">--serve</code> HTTP API 端到端冒烟验证。</li>
+            <li>已完成全仓库零密钥扫描（确认无 <code class="inline">phk_</code> / <code class="inline">POSTHOG_MCP_KEY</code> / JWT），推送至 <code class="inline">origin/main</code>。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: MANUAL DEBUG DASHBOARD ==================== -->
+    <section id="panel-dashboard" class="panel">
+      <div class="card">
+        <div class="conn-bar">
+          <span id="conn-dot" class="dot off"></span>
+          <strong id="conn-status-text">离线预览模式（展示预采集真实快照）</strong>
+          <span class="muted" style="font-size:12px">API:</span>
+          <input id="api-base" type="text" value="http://127.0.0.1:17890" style="width:210px">
+          <button class="btn btn-sm" id="btn-ping">检测连接 / Ping</button>
+          <button class="btn btn-sm btn-emerald" id="btn-run-all">运行全部 10 项诊断</button>
+          <button class="btn btn-sm" id="btn-export-json">导出 JSON 报告</button>
+        </div>
+
+        <div id="offline-banner" class="alert alert-amber">
+          未检测到正在运行的 <code class="inline">debug.exe --serve</code> 服务，当前展示的是预采集的本机真实快照。如需现场重测，请在发布目录或终端运行：
+          <code class="inline">debug.exe --serve --port 17890 --open</code>
+          <button class="btn btn-sm" style="margin-left:8px" onclick="copyText('debug.exe --serve --port 17890 --open')">复制命令</button>
+        </div>
+
+        <div class="params-grid">
+          <div class="field">
+            <label>混合代理端口 (mixedPort)</label>
+            <input id="opt-mixed-port" type="number" value="10808">
+          </div>
+          <div class="field">
+            <label>Clash API 端口 (clashPort)</label>
+            <input id="opt-clash-port" type="number" value="9090">
+          </div>
+          <div class="field">
+            <label>大陆测试域名 (cnDomain)</label>
+            <input id="opt-cn-domain" type="text" value="www.baidu.com">
+          </div>
+          <div class="field">
+            <label>海外测试域名 (overseasDomain)</label>
+            <input id="opt-os-domain" type="text" value="github.com">
+          </div>
+          <div class="field">
+            <label>QUIC 探测主机 (quicHost)</label>
+            <input id="opt-quic-host" type="text" value="1.1.1.1">
+          </div>
+          <div class="field">
+            <label>配置路径 (留空自动发现)</label>
+            <input id="opt-config" type="text" placeholder="auto">
+          </div>
+        </div>
+      </div>
+
+      <div class="kpi-grid" style="margin-top:16px" id="dash-summary">
+        <div class="card"><div class="kpi-label">总计检查项</div><div class="kpi-value" id="sum-total">0</div><div class="kpi-sub" id="sum-time">--</div></div>
+        <div class="card"><div class="kpi-label">通过 (PASS)</div><div class="kpi-value" style="color:var(--emerald)" id="sum-pass">0</div><div class="kpi-sub">正常</div></div>
+        <div class="card"><div class="kpi-label">警告 (WARN)</div><div class="kpi-value" style="color:var(--amber)" id="sum-warn">0</div><div class="kpi-sub">建议优化</div></div>
+        <div class="card"><div class="kpi-label">异常 (FAIL)</div><div class="kpi-value" style="color:var(--red)" id="sum-fail">0</div><div class="kpi-sub">需立即处理</div></div>
+        <div class="card"><div class="kpi-label">信息 (INFO)</div><div class="kpi-value" style="color:var(--blue)" id="sum-info">0</div><div class="kpi-sub">环境提示</div></div>
+      </div>
+
+      <div class="filters">
+        <span class="muted" style="font-size:12px;font-weight:700">分类筛选:</span>
+        <button class="btn btn-sm btn-primary cat-btn" data-cat="ALL">全部</button>
+        <button class="btn btn-sm cat-btn" data-cat="DNS">DNS</button>
+        <button class="btn btn-sm cat-btn" data-cat="Routing">Routing</button>
+        <button class="btn btn-sm cat-btn" data-cat="Transport">Transport</button>
+        <button class="btn btn-sm cat-btn" data-cat="Network">Network</button>
+        <button class="btn btn-sm cat-btn" data-cat="System">System</button>
+        <button class="btn btn-sm cat-btn" data-cat="Core">Core</button>
+      </div>
+
+      <div id="checks-container"></div>
+
+      <details class="card">
+        <summary>查看完整原始 JSON 报告</summary>
+        <pre id="raw-report-json" class="json-box"></pre>
+      </details>
+    </section>
+
+    <!-- ==================== TAB 3: KNOWN ISSUES SCOPE DOCS ==================== -->
+    <section id="panel-docs" class="panel">
+      <div class="card" style="margin-bottom:16px">
+        <div class="section-title" style="margin-top:0">已知问题诊断范围文档（10 项原生探针）</div>
+        <p style="font-size:13px;color:#334155;margin:4px 0 12px">
+          本文档完整列出了当前 <code class="inline">debug.exe v1.3.0</code> 已覆盖的问题范围、触发症状、底层探测协议与 Win32 API、判定阈值以及对应修复建议。
+        </p>
+        <div class="filters" style="margin:0">
+          <input id="doc-search" type="text" placeholder="搜索问题、ID、协议或修复建议..." style="min-width:280px">
+        </div>
+      </div>
+
+      <div class="card" style="padding:0;overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:190px">检测 ID / 需求来源</th>
+              <th style="width:170px">标题 / 分类</th>
+              <th>常见症状 &amp; 根因</th>
+              <th>探测逻辑（协议 / Win32 API）</th>
+              <th>判定阈值</th>
+              <th>修复建议</th>
+            </tr>
+          </thead>
+          <tbody id="docs-tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="section-title" style="margin-top:0">能力边界与暂未覆盖项（Out-of-Scope / Known Limitations）</div>
+        <ul style="font-size:13px;color:#334155;margin:0;padding-left:20px">
+          <li><strong>远端 VPS 自身故障或节点 IP 被封</strong>：若本地 DNS、路由、QUIC、MTU、时钟均正常但代理仍超时，需在服务端核查节点进程、端口防火墙及 IP 连通性。</li>
+          <li><strong>无 RST 的静默 DPI 丢包 / 动态流量整形</strong>：仅发送单次 ClientHello / QUIC Initial 无法 100% 区分上游机房抖动与运营商无特征静默丢包。</li>
+          <li><strong>第三方安全软件 / 内核级 WFP 驱动静默拦截</strong>：如部分企业 DLP 或杀毒软件在内核态丢弃 Wintun 流量，需在安全软件中手动将 <code class="inline">sing-box.exe</code> 与 <code class="inline">sin_box_ui.exe</code> 加入白名单。</li>
+          <li><strong>Android 端 VpnService 专属故障</strong>：当前 <code class="inline">debug.exe</code> 面向 Windows 平台；Android 端（电池优化杀后台、Private DNS 冲突、hev-socks5-tunnel 异常）请通过 App 内日志与 IP 检测页排查。</li>
+          <li><strong>ISP 禁 Ping 环境下的精确 PMTUD</strong>：若上游节点/运营商拦截 ICMP Echo，MTU 阶梯检测将标记为 <code class="inline">INFO</code>，建议在出现大包卡死时直接将 TUN MTU 下调至 <code class="inline">1350</code> 或 <code class="inline">1280</code>。</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    SingBox UI v1.3.0 · Generated for gansxx/sin_box_ui · Zero-Secret Self-Contained Report
+  </footer>
+
+  <script id="embedded-snapshot" type="application/json">{"tool":"SinBox UI debug.exe","version":"1.3.0","generatedAt":"2026-12-30T05:27:12Z","options":{"mixedPort":10808,"clashPort":9090,"quicHost":"1.1.1.1","cnDomain":"www.baidu.com","overseasDomain":"github.com","configPath":"C:\\Users\\gansxx\\AppData\\Roaming\\com.gansxx\\sin_box_ui\\sing-box-config.json"},"host":{"hostName":"DESKTOP-PA5LSPL","isAdmin":true,"exeDir":"G:\\Project\\web_mix_project\\sin_box_ui\\build\\windows\\x64\\runner\\Release","hasSingBoxExe":true,"hasWintunDll":true,"configPath":"C:\\Users\\gansxx\\AppData\\Roaming\\com.gansxx\\sin_box_ui\\sing-box-config.json","configExists":false,"registryProxy":{"proxyEnable":false,"proxyServer":"127.0.0.1:10808","autoConfigUrl":""},"adapters":[{"friendlyName":"singbox_tun","description":"sing-tun Tunnel","ifIndex":31,"mtu":9000,"isUp":true,"isVirtual":true,"isVpn":true,"ipv4s":["172.18.0.1"],"ipv6Globals":[],"dnsServers":["fc00::172:18:0:2","172.18.0.2"]},{"friendlyName":"Tailscale","description":"Tailscale Tunnel","ifIndex":21,"mtu":1280,"isUp":true,"isVirtual":true,"isVpn":true,"ipv4s":["100.73.127.44"],"ipv6Globals":[],"dnsServers":["fd7a:115c:a1e0::53","100.100.100.100"]},{"friendlyName":"以太网","description":"Realtek Gaming 2.5GbE Family Controller","ifIndex":4,"mtu":1500,"isUp":true,"isVirtual":false,"isVpn":false,"ipv4s":["192.168.31.2"],"ipv6Globals":[],"dnsServers":["2400:3200::1","2606:4700:4700::1111","223.5.5.5","1.1.1.1"]},{"friendlyName":"以太网 2","description":"VirtualBox Host-Only Ethernet Adapter","ifIndex":5,"mtu":1500,"isUp":true,"isVirtual":true,"isVpn":false,"ipv4s":["192.168.56.1"],"ipv6Globals":[],"dnsServers":[]},{"friendlyName":"WLAN","description":"RZ616 Wi-Fi 6E 160MHz","ifIndex":25,"mtu":1500,"isUp":false,"isVirtual":false,"isVpn":false,"ipv4s":["169.254.161.19"],"ipv6Globals":[],"dnsServers":["192.168.31.1"]},{"friendlyName":"本地连接* 9","description":"Microsoft Wi-Fi Direct Virtual Adapter","ifIndex":3,"mtu":1500,"isUp":false,"isVirtual":false,"isVpn":false,"ipv4s":["169.254.117.155"],"ipv6Globals":[],"dnsServers":[]},{"friendlyName":"本地连接* 10","description":"Microsoft Wi-Fi Direct Virtual Adapter #2","ifIndex":13,"mtu":1500,"isUp":false,"isVirtual":false,"isVpn":false,"ipv4s":["169.254.224.143"],"ipv6Globals":[],"dnsServers":[]},{"friendlyName":"蓝牙网络连接 2","description":"Bluetooth Device (Personal Area Network) #2","ifIndex":14,"mtu":1500,"isUp":false,"isVirtual":false,"isVpn":false,"ipv4s":["169.254.29.195"],"ipv6Globals":[],"dnsServers":[]},{"friendlyName":"vEthernet (Default Switch)","description":"Hyper-V Virtual Ethernet Adapter","ifIndex":20,"mtu":1500,"isUp":true,"isVirtual":true,"isVpn":false,"ipv4s":["192.168.112.1"],"ipv6Globals":[],"dnsServers":[]},{"friendlyName":"vEthernet (WSL)","description":"Hyper-V Virtual Ethernet Adapter #2","ifIndex":35,"mtu":1500,"isUp":true,"isVirtual":true,"isVpn":false,"ipv4s":["172.27.16.1"],"ipv6Globals":[],"dnsServers":[]}],"defaultRoutes":[{"family":"IPv4","adapter":"以太网","nextHop":"192.168.31.1","metric":0,"isVpn":false},{"family":"IPv4","adapter":"singbox_tun","nextHop":"172.18.0.2","metric":0,"isVpn":true},{"family":"IPv6","adapter":"singbox_tun","nextHop":"fc00::172:18:0:2","metric":0,"isVpn":true}]},"summary":{"total":10,"pass":6,"warn":3,"fail":1,"info":0},"checks":[{"id":"dns_cn_overseas_mismatch","title":"大陆域名误用海外 DNS 导致返回海外 IP","category":"DNS","severity":"PASS","durationMs":111,"summary":"大陆域名 www.baidu.com 解析正常，未检测到明显海外 DNS 错配。","evidence":{"testDomain":"www.baidu.com","systemIps":["103.235.47.188","103.235.46.96"],"aliDns223Ips":["111.45.11.5","183.240.99.224"],"aliDnsLatencyMs":25,"cloudflareDns1111Ips":["111.45.11.5","183.240.99.224"],"cloudflareDnsLatencyMs":1,"adapterDnsServers":["fc00::172:18:0:2","172.18.0.2","fd7a:115c:a1e0::53","100.100.100.100","2400:3200::1","2606:4700:4700::1111","223.5.5.5","1.1.1.1"],"configHasCnDnsSplit":false,"configFinalOverseas":false,"prefixMismatchWithCn":true},"recommendations":[]},{"id":"overseas_misrouted_direct","title":"海外地址误走 Direct 链 / DNS 污染诊断","category":"Routing","severity":"PASS","durationMs":220,"summary":"通过本地代理访问 github.com 正常 (15 ms)，未发现海外域名误走 direct。","evidence":{"testDomain":"github.com","systemIps":["20.27.163.208"],"cloudflareDns1111Ips":["20.27.177.113"],"hasPoisonedIp":false,"hasFakeIp":false,"directTcp443Ok":true,"directTcpLatencyMs":14,"proxyConnectOk":true,"proxyConnectLatencyMs":15,"proxyError":"","routeFinalDirect":false,"clashModeDirect":false,"liveDirectOverseasHits":[]},"recommendations":[]},{"id":"multi_nic_routing_conflict","title":"多虚拟网卡与本地路由断链冲突诊断","category":"Routing","severity":"FAIL","durationMs":0,"summary":"检测到 2 个活动的 VPN/TUN 虚拟网卡同时存在（1 条 VPN 默认路由），极易导致本地路由抢占或断链！","evidence":{"vpnAdaptersUp":["singbox_tun (sing-tun Tunnel)","Tailscale (Tailscale Tunnel)"],"virtualAdaptersUp":["singbox_tun (sing-tun Tunnel)","Tailscale (Tailscale Tunnel)","以太网 2 (VirtualBox Host-Only Ethernet Adapter)","vEthernet (Default Switch) (Hyper-V Virtual Ethernet Adapter)","vEthernet (WSL) (Hyper-V Virtual Ethernet Adapter #2)"],"ipv4DefaultRouteCount":2,"vpnDefaultRouteCount":1,"tunConfigured":false,"strictRouteDisabled":false,"autoDetectInterfaceDisabled":false,"routes":[{"family":"IPv4","adapter":"以太网","nextHop":"192.168.31.1","metric":0,"isVpn":false},{"family":"IPv4","adapter":"singbox_tun","nextHop":"172.18.0.2","metric":0,"isVpn":true},{"family":"IPv6","adapter":"singbox_tun","nextHop":"fc00::172:18:0:2","metric":0,"isVpn":true}]},"recommendations":["关闭其他 VPN/组网客户端（如 Clash/WireGuard/Tailscale/ZeroTier/OpenVPN）的 TUN 或接管路由功能。","在 Route 规则中确保局域网私有网段（10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16）走 direct。"]},{"id":"quic_udp443_blocked","title":"QUIC / UDP 443 握手被防火墙拦截或限速","category":"Transport","severity":"WARN","durationMs":4045,"summary":"TCP 443 可达，但发送标准 RFC 9000 QUIC v1 Initial (UDP 443) 均无响应或被拒绝，防火墙/ISP 可能拦截或丢弃了 QUIC 流量。","evidence":{"probes":[{"host":"1.1.1.1","quicUdp443Ok":false,"quicLatencyMs":2014,"quicBytes":0,"icmpUnreachable":false,"quicError":"No UDP/443 response (timeout 2000 ms)","tcp443Ok":true,"tcpLatencyMs":15},{"host":"223.5.5.5","quicUdp443Ok":false,"quicLatencyMs":2000,"quicBytes":0,"icmpUnreachable":false,"quicError":"No UDP/443 response (timeout 2000 ms)","tcp443Ok":true,"tcpLatencyMs":15}],"configHasQuicRejectRule":false,"configUsesHysteriaOrTuic":false},"recommendations":["在 SingBox UI → Route 路由规则 中启用预设“拦截 QUIC (UDP 443)”，让浏览器立即回退至稳定的 HTTP/2 (TCP)。"]},{"id":"system_clock_skew","title":"系统时钟偏移诊断 (TLS / Reality / SS2022)","category":"System","severity":"PASS","durationMs":2271,"summary":"系统时钟精准（相对 time.cloudflare.com 偏差 0.0 秒）。","evidence":{"ok":true,"source":"time.cloudflare.com","skewSeconds":0,"latencyMs":82,"error":""},"recommendations":[]},{"id":"mtu_pmtud_blackhole","title":"MTU 过大 / PMTUD 分片黑洞诊断","category":"Transport","severity":"PASS","durationMs":2,"summary":"路径 MTU 探测正常（最大 DF 无分片通过：1500 字节）。","evidence":{"target":"223.5.5.5","maxPassingMtu":1500,"configuredTunMtu":0,"steps":[{"ipMtu":1500,"payloadSize":1472,"ok":true,"status":0,"rttMs":0},{"ipMtu":1428,"payloadSize":1400,"ok":true,"status":0,"rttMs":0},{"ipMtu":1380,"payloadSize":1352,"ok":true,"status":0,"rttMs":0},{"ipMtu":1280,"payloadSize":1252,"ok":true,"status":0,"rttMs":0}]},"recommendations":[]},{"id":"ipv6_blackhole_leak","title":"IPv6 黑洞与双栈超时诊断","category":"Network","severity":"PASS","durationMs":49,"summary":"当前无全局公网 IPv6 地址，不会触发 IPv6 双栈黑洞。","evidence":{"hasGlobalIpv6":false,"hasIpv6DefaultRoute":true,"globalIpv6Addresses":[],"ipv6Cloudflare443Ok":true,"ipv6AliDns53Ok":true,"ipv4Cloudflare443Ok":true,"configDnsIpv4Only":false},"recommendations":[]},{"id":"proxy_port_and_hijack","title":"本地端口冲突 / 系统代理残留劫持诊断","category":"System","severity":"PASS","durationMs":7,"summary":"系统代理状态干净，未检测到端口冲突或残留劫持。","evidence":{"registryProxyEnable":false,"registryProxyServer":"127.0.0.1:10808","registryAutoConfigUrl":"","systemProxyStale":false,"mixedPort":10808,"mixedPortOwner":"sing-box.exe","rivalProxyPorts":[],"listeners":[{"port":9090,"addr":"127.0.0.1","pid":27332,"process":"wslrelay.exe"},{"port":10808,"addr":"0.0.0.0","pid":3328,"process":"sing-box.exe"}]},"recommendations":[]},{"id":"tls_sni_rst_dpi","title":"TLS SNI 深度包检测 / TCP RST 干扰诊断","category":"Transport","severity":"WARN","durationMs":308,"summary":"基准站点 www.baidu.com TLS 握手成功，但目标 github.com 握手失败或超时：Unexpected response bytes (7)","evidence":{"baseline":{"host":"www.baidu.com","tcpOk":true,"serverHello":true,"rst":false,"latencyMs":113,"detail":"TLS ServerHello received"},"target":{"host":"github.com","tcpOk":true,"serverHello":false,"rst":false,"latencyMs":110,"detail":"Unexpected response bytes (7)"}},"recommendations":["确保目标域名通过代理出站访问。"]},{"id":"core_runtime_and_tun_health","title":"sing-box 内核、Clash API、Wintun 与权限健康检查","category":"Core","severity":"WARN","durationMs":41,"summary":"sing-box.exe (PID 3328) 正在运行，但 Clash API (127.0.0.1:9090) 无响应。","evidence":{"isAdmin":true,"hasSingBoxExe":true,"hasWintunDll":true,"configExists":false,"configPath":"C:\\Users\\gansxx\\AppData\\Roaming\\com.gansxx\\sin_box_ui\\sing-box-config.json","singBoxPid":3328,"clashApiReachable":false,"clashVersionBody":"Port 9000 is for clickhouse-client program\r\nYou must use port 8123 for HTTP.\r\n","clashProxyBody":"Port 9000 is for clickhouse-client program\r\nYou must use port 8123 for HTTP.\r\n"},"recommendations":[]}],"catalog":[{"id":"dns_cn_overseas_mismatch","title":"大陆域名误用海外 DNS","category":"DNS","reqRef":"需求 4.1","symptoms":"国内 App/网站加载极慢、提示地区不支持或跳至海外站点","rootCauses":"系统或 sing-box dns.final 使用 1.1.1.1/8.8.8.8 且缺少 CN 域名分流规则","detectionMethod":"并发对比系统解析器、阿里 DNS (223.5.5.5:53) 与 Cloudflare DNS (1.1.1.1:53) 对大陆域名的 RFC 1035 A 记录 /16 网段及本地配置规则","thresholds":"PASS: 网段一致; WARN: 无分流规则或海外 DNS; FAIL: 系统解析匹配海外 DNS 且偏离国内 /16","remediation":"在 SingBox UI → DNS 解析添加国内域名或 geosite-cn 指向 dns_direct"},{"id":"overseas_misrouted_direct","title":"海外地址误走 Direct / DNS 污染","category":"Routing","reqRef":"需求 4.1","symptoms":"海外站点超时、证书异常或 Clash 连接日志出现 direct 链","rootCauses":"route.final/clash_mode 误设为 direct、过宽规则拦截或系统 DNS 返回 GFW 污染 IP","detectionMethod":"对比直连 TCP:443、本地代理 HTTP CONNECT、DNS 污染库、配置文件及 Clash API /connections 活跃链","thresholds":"PASS: 代理可达且无误走; WARN: 发现污染 IP; FAIL: 默认出口 direct 或活跃连接命中 direct","remediation":"切回规则模式、将 route.final 设为 proxy 并核查 Route 规则顺序"},{"id":"multi_nic_routing_conflict","title":"多虚拟网卡与本地路由冲突","category":"Routing","reqRef":"需求 4.2","symptoms":"同时开启多个 VPN/WSL2/Docker 时局域网断联、路由循环或全网瘫痪","rootCauses":"多个 Wintun/TAP/WireGuard 默认路由 0.0.0.0/0 竞争或缺失 strict_route","detectionMethod":"调用 Win32 GetAdaptersAddresses 与 GetIpForwardTable2 枚举虚拟网卡、VPN 默认路由与配置文件 TUN 字段","thresholds":"PASS: 单一主路径; WARN: 多网卡或 strict_route 关闭; FAIL: >=2 个活动 VPN 网卡或 VPN 默认路由","remediation":"关闭冲突 VPN 客户端的 TUN 接管，开启 strict_route 与 auto_detect_interface"},{"id":"quic_udp443_blocked","title":"QUIC / UDP 443 被防火墙拦截","category":"Transport","reqRef":"需求 4.3","symptoms":"YouTube/Google 长时间白屏转圈、Hysteria2/TUIC 频繁断连","rootCauses":"ISP 或企业防火墙丢弃/限速 UDP 443 或返回 ICMP 不可达","detectionMethod":"构造真实 1200 字节 RFC 9000 QUIC v1 Initial 长包发往 UDP:443 并与同目标 TCP:443 对比","thresholds":"PASS: QUIC 有响应; WARN: TCP 通但 QUIC 不通; FAIL: Hysteria2/TUIC 下被明确拦截","remediation":"添加 Route 规则 protocol=quic → reject 强制回退 TCP/HTTP2，或换用 TCP 类协议节点"},{"id":"system_clock_skew","title":"系统时钟偏移","category":"System","reqRef":"调研 4.4","symptoms":"TLS/Reality/SS2022/TUIC 握手立即失败且提示证书或鉴权错误","rootCauses":"Windows 时间服务异常或休眠唤醒后时钟漂移超过协议容忍窗口","detectionMethod":"向 ntp.aliyun.com / time.cloudflare.com / pool.ntp.org 发送 SNTP v4 UDP:123，失败回退 HTTPS Date 响应头","thresholds":"PASS: |skew| ≤ 30s; WARN: 30s–90s; FAIL: > 90s","remediation":"执行 Windows 时间“立即同步”并确保 w32time 服务运行"},{"id":"mtu_pmtud_blackhole","title":"MTU 过大 / PMTUD 黑洞","category":"Transport","reqRef":"调研 4.4","symptoms":"小网页秒开但 SSH 卡死、下载/测速中途中断","rootCauses":"隧道多层封装导致报文超路径 MTU 且 ICMP 分片提示被丢弃","detectionMethod":"调用 IcmpSendEcho 设置 IP_FLAG_DF 对 1500/1428/1380/1280 逐级阶梯探测","thresholds":"PASS: DF ≥ 1400; WARN: Path MTU < 1400 或配置大于实测; INFO: ICMP 被禁","remediation":"在 SingBox UI 设置页将 TUN MTU 下调至 1350 或 1280"},{"id":"ipv6_blackhole_leak","title":"IPv6 黑洞与双栈超时","category":"Network","reqRef":"调研 4.4","symptoms":"访问部分双栈网站随机卡顿 10–30 秒后才加载出来","rootCauses":"本地存在公网 IPv6 路由但节点/ISP 不支持 IPv6 出站导致丢包黑洞","detectionMethod":"检查公网 IPv6 (2000::/3) 与 ::/0 路由，并发探测 IPv6 与 IPv4 443 端口","thresholds":"PASS: 双栈一致或无公网 IPv6; WARN: 国内通海外不通; FAIL: 有公网 IPv6 但全超时","remediation":"将 DNS strategy 设为 ipv4_only 并添加 query_type=AAAA → reject"},{"id":"proxy_port_and_hijack","title":"端口冲突 / 系统代理残留劫持","category":"System","reqRef":"调研 4.4","symptoms":"VPN 关闭后电脑完全上不了网，或 sing-box 提示 bind address already in use","rootCauses":"异常退出未恢复注册表 ProxyEnable，或 Clash/v2ray 占用了相同端口","detectionMethod":"读取 HKCU Internet Settings 注册表，结合 GetExtendedTcpTable 与进程快照定位端口归属","thresholds":"PASS: 状态干净; WARN: TUN+系统代理双开或发现其他代理端口; FAIL: 残留死端口或本端口被抢占","remediation":"清理系统代理开关、退出冲突代理进程或更换混合代理端口"},{"id":"tls_sni_rst_dpi","title":"TLS SNI 深度包检测 / TCP RST","category":"Transport","reqRef":"调研 4.4","symptoms":"直连特定海外站点秒断并报 connection reset by peer","rootCauses":"中间网络设备检测明文 TLS ClientHello SNI 后注入伪造 TCP RST","detectionMethod":"建立 TCP:443 后发送标准 TLS 1.2/1.3 ClientHello(含 SNI)，对比基准站点与目标是否返回 ServerHello 或 WSAECONNRESET","thresholds":"PASS: 返回 ServerHello; WARN: 基准正常但目标遭遇 RST 或超时","remediation":"确认受干扰域名经代理出站或使用 VLESS-Reality 等抗审查协议"},{"id":"core_runtime_and_tun_health","title":"sing-box 内核 / Clash API / Wintun 健康检查","category":"Core","reqRef":"调研 4.4","symptoms":"点击连接报错、无法测速或 TUN 启动失败","rootCauses":"缺少 sing-box.exe/wintun.dll、权限不足或 Clash API 未响应","detectionMethod":"检查核心文件、管理员 Token、进程快照及 http://127.0.0.1:<clashPort>/version","thresholds":"PASS: 内核与 API 正常; INFO: 核心就绪未连接; WARN: 缺 wintun 或 API 无响应; FAIL: 缺 sing-box.exe","remediation":"运行 scripts/fetch_cores.ps1 补齐文件并在客户端点击连接后重试"}]}</script>
+  <script>
+    const FALLBACK_CATALOG = [
+      {id:"dns_cn_overseas_mismatch",title:"大陆域名误用海外 DNS",category:"DNS",reqRef:"需求 4.1",symptoms:"国内站点加载慢或跳海外 CDN",rootCauses:"使用 1.1.1.1/8.8.8.8 且无 CN 分流",detectionMethod:"RFC 1035 UDP A 查询对比 223.5.5.5 与 1.1.1.1 /16",thresholds:"PASS 一致; WARN 无分流; FAIL 匹配海外",remediation:"在 DNS 解析添加 CN / geosite-cn -> dns_direct"},
+      {id:"overseas_misrouted_direct",title:"海外地址误走 Direct / DNS 污染",category:"Routing",reqRef:"需求 4.1",symptoms:"海外站点超时或命中 direct 链",rootCauses:"route.final=direct 或污染 IP",detectionMethod:"直连 vs 代理 CONNECT + Clash /connections",thresholds:"PASS 正常; WARN 污染; FAIL direct 命中",remediation:"切回规则模式并核查 Route 规则顺序"},
+      {id:"multi_nic_routing_conflict",title:"多虚拟网卡与本地路由冲突",category:"Routing",reqRef:"需求 4.2",symptoms:"局域网断联/路由抢占",rootCauses:"多 VPN 默认路由竞争",detectionMethod:"GetAdaptersAddresses + GetIpForwardTable2",thresholds:"PASS 单路径; WARN 多网卡; FAIL 多 VPN 路由",remediation:"关闭冲突 VPN 接管并开启 strict_route"},
+      {id:"quic_udp443_blocked",title:"QUIC / UDP 443 被拦截",category:"Transport",reqRef:"需求 4.3",symptoms:"YouTube 白屏/Hy2 断连",rootCauses:"防火墙丢弃 UDP 443",detectionMethod:"1200B RFC 9000 QUIC v1 Initial vs TCP:443",thresholds:"PASS 响应; WARN TCP 通 QUIC 不通; FAIL Hy2/TUIC",remediation:"拦截 quic 回退 HTTP/2 或换 TCP 协议"},
+      {id:"system_clock_skew",title:"系统时钟偏移",category:"System",reqRef:"调研 4.4",symptoms:"TLS/Reality/SS2022 握手失败",rootCauses:"时钟漂移超容忍窗口",detectionMethod:"SNTP v4 UDP 123 + HTTPS Date 回退",thresholds:"PASS ≤30s; WARN 30-90s; FAIL >90s",remediation:"同步 Windows 时间"},
+      {id:"mtu_pmtud_blackhole",title:"MTU 过大 / PMTUD 黑洞",category:"Transport",reqRef:"调研 4.4",symptoms:"SSH 卡死/大包中断",rootCauses:"封装超路径 MTU",detectionMethod:"IcmpSendEcho IP_FLAG_DF (1500..1280)",thresholds:"PASS ≥1400; WARN <1400; INFO ICMP 禁",remediation:"TUN MTU 下调至 1350 或 1280"},
+      {id:"ipv6_blackhole_leak",title:"IPv6 黑洞与双栈超时",category:"Network",reqRef:"调研 4.4",symptoms:"随机卡顿 10-30s",rootCauses:"节点不支持 IPv6 出站",detectionMethod:"全局 IPv6 + ::/0 + TCPv6/v4 探测",thresholds:"PASS 一致; WARN 半通; FAIL 全超时",remediation:"DNS strategy=ipv4_only 并拒 AAAA"},
+      {id:"proxy_port_and_hijack",title:"端口冲突 / 系统代理残留",category:"System",reqRef:"调研 4.4",symptoms:"关 VPN 后断网/端口占用",rootCauses:"ProxyEnable 指向死端口",detectionMethod:"HKCU 注册表 + GetExtendedTcpTable",thresholds:"PASS 干净; WARN 双开; FAIL 死端口/冲突",remediation:"关闭残留系统代理或改混合端口"},
+      {id:"tls_sni_rst_dpi",title:"TLS SNI DPI / TCP RST",category:"Transport",reqRef:"调研 4.4",symptoms:"connection reset by peer",rootCauses:"DPI 注入伪造 RST",detectionMethod:"TLS ClientHello(SNI) 对比基准与目标",thresholds:"PASS ServerHello; WARN RST/超时",remediation:"走加密代理或 Reality"},
+      {id:"core_runtime_and_tun_health",title:"sing-box 内核与 Wintun 健康检查",category:"Core",reqRef:"调研 4.4",symptoms:"启动报错/TUN 失败",rootCauses:"缺核心文件或 API 异常",detectionMethod:"文件检查 + 进程快照 + Clash /version",thresholds:"PASS 运行中; INFO 就绪; WARN 缺 wintun; FAIL 缺核心",remediation:"运行 fetch_cores.ps1 补齐文件"}
+    ];
+
+    let liveMode = false;
+    let currentReport = null;
+    let currentCat = 'ALL';
+
+    function loadEmbedded() {
+      const el = document.getElementById('embedded-snapshot');
+      if (!el) return null;
+      const txt = el.textContent.trim();
+      if (!txt || txt.startsWith('__EMBEDDED_')) return null;
+      try { return JSON.parse(txt); } catch (_) { return null; }
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function copyText(t) {
+      navigator.clipboard?.writeText(t).catch(() => {});
+    }
+
+    function sevBadgeClass(sev) {
+      if (sev === 'PASS') return 'badge-pass';
+      if (sev === 'WARN') return 'badge-warn';
+      if (sev === 'FAIL') return 'badge-fail';
+      return 'badge-info';
+    }
+
+    function getApiBase() {
+      return document.getElementById('api-base').value.trim().replace(/\/+$/, '');
+    }
+
+    function getParams() {
+      return {
+        mixedPort: parseInt(document.getElementById('opt-mixed-port').value, 10) || 10808,
+        clashPort: parseInt(document.getElementById('opt-clash-port').value, 10) || 9090,
+        cnDomain: document.getElementById('opt-cn-domain').value.trim() || 'www.baidu.com',
+        overseasDomain: document.getElementById('opt-os-domain').value.trim() || 'github.com',
+        quicHost: document.getElementById('opt-quic-host').value.trim() || '1.1.1.1',
+        configPath: document.getElementById('opt-config').value.trim(),
+      };
+    }
+
+    async function pingServer() {
+      const dot = document.getElementById('conn-dot');
+      const txt = document.getElementById('conn-status-text');
+      const banner = document.getElementById('offline-banner');
+      try {
+        const res = await fetch(`${getApiBase()}/api/ping`, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        liveMode = true;
+        dot.className = 'dot live';
+        txt.textContent = `已连接实时诊断服务 (${data.tool} v${data.version})`;
+        banner.style.display = 'none';
+      } catch (_) {
+        liveMode = false;
+        dot.className = 'dot off';
+        txt.textContent = '离线预览模式（展示预采集真实快照）';
+        banner.style.display = 'block';
+      }
+    }
+
+    async function runChecks(checkIds) {
+      if (!liveMode) {
+        await pingServer();
+        if (!liveMode) {
+          alert('未检测到本地 debug.exe --serve 服务，请先运行: debug.exe --serve --port 17890 --open');
+          return;
+        }
+      }
+      const p = getParams();
+      if (checkIds && checkIds.length) p.checks = checkIds.join(',');
+      const btn = document.getElementById('btn-run-all');
+      const orig = btn.textContent;
+      btn.textContent = '探测运行中...';
+      btn.disabled = true;
+      try {
+        const res = await fetch(`${getApiBase()}/api/run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(p),
+        });
+        const report = await res.json();
+        if (checkIds && checkIds.length && currentReport && Array.isArray(currentReport.checks)) {
+          const map = new Map(currentReport.checks.map(c => [c.id, c]));
+          for (const c of (report.checks || [])) map.set(c.id, c);
+          currentReport = { ...report, checks: Array.from(map.values()) };
+          // Recompute summary
+          const sum = { total: currentReport.checks.length, pass: 0, warn: 0, fail: 0, info: 0 };
+          for (const c of currentReport.checks) {
+            if (c.severity === 'PASS') sum.pass++;
+            else if (c.severity === 'WARN') sum.warn++;
+            else if (c.severity === 'FAIL') sum.fail++;
+            else sum.info++;
+          }
+          currentReport.summary = sum;
+        } else {
+          currentReport = report;
+        }
+        renderReport();
+      } catch (e) {
+        alert('调用 debug.exe API 失败: ' + e.message);
+      } finally {
+        btn.textContent = orig;
+        btn.disabled = false;
+      }
+    }
+
+    function renderEvidenceTable(c) {
+      const ev = c.evidence || {};
+      if (c.id === 'dns_cn_overseas_mismatch') {
+        return `<table class="mini-table">
+          <tr><th>测试域名</th><td><code>${escapeHtml(ev.testDomain)}</code></td></tr>
+          <tr><th>系统 DNS 解析</th><td><code>${escapeHtml((ev.systemIps||[]).join(', ') || '无')}</code></td></tr>
+          <tr><th>阿里 DNS (223.5.5.5)</th><td><code>${escapeHtml((ev.aliDns223Ips||[]).join(', ') || '无')}</code> (${ev.aliDnsLatencyMs ?? 0} ms)</td></tr>
+          <tr><th>Cloudflare (1.1.1.1)</th><td><code>${escapeHtml((ev.cloudflareDns1111Ips||[]).join(', ') || '无')}</code> (${ev.cloudflareDnsLatencyMs ?? 0} ms)</td></tr>
+          <tr><th>网卡 DNS</th><td><code>${escapeHtml((ev.adapterDnsServers||[]).join(', ') || '无')}</code></td></tr>
+        </table>`;
+      }
+      if (c.id === 'quic_udp443_blocked' && Array.isArray(ev.probes)) {
+        return `<table class="mini-table">
+          <thead><tr><th>目标</th><th>QUIC (UDP:443)</th><th>TCP:443</th><th>备注</th></tr></thead>
+          <tbody>${ev.probes.map(p => `<tr>
+            <td><code>${escapeHtml(p.host)}</code></td>
+            <td>${p.quicUdp443Ok ? `<span class="badge badge-pass">OK ${p.quicLatencyMs}ms (${p.quicBytes}B)</span>` : `<span class="badge badge-warn">BLOCK/TIMEOUT</span>`}</td>
+            <td>${p.tcp443Ok ? `<span class="badge badge-pass">OK ${p.tcpLatencyMs}ms</span>` : `<span class="badge badge-fail">FAIL</span>`}</td>
+            <td class="muted">${escapeHtml(p.quicError || '')}</td>
+          </tr>`).join('')}</tbody>
+        </table>`;
+      }
+      if (c.id === 'multi_nic_routing_conflict' && Array.isArray(ev.routes)) {
+        return `<table class="mini-table">
+          <thead><tr><th>协议族</th><th>接口</th><th>下一跳</th><th>Metric</th><th>VPN</th></tr></thead>
+          <tbody>${ev.routes.map(rt => `<tr>
+            <td>${escapeHtml(rt.family)}</td>
+            <td>${escapeHtml(rt.adapter)}</td>
+            <td><code>${escapeHtml(rt.nextHop)}</code></td>
+            <td>${rt.metric}</td>
+            <td>${rt.isVpn ? '<span class="badge badge-warn">VPN</span>' : '—'}</td>
+          </tr>`).join('')}</tbody>
+        </table>`;
+      }
+      if (c.id === 'mtu_pmtud_blackhole' && Array.isArray(ev.steps)) {
+        return `<table class="mini-table">
+          <thead><tr><th>IP MTU</th><th>Payload</th><th>结果</th><th>RTT</th></tr></thead>
+          <tbody>${ev.steps.map(s => `<tr>
+            <td><code>${s.ipMtu}</code></td>
+            <td><code>${s.payloadSize} B</code></td>
+            <td>${s.ok ? '<span class="badge badge-pass">PASS (DF)</span>' : '<span class="badge badge-warn">DROP/ERR ' + s.status + '</span>'}</td>
+            <td>${s.rttMs} ms</td>
+          </tr>`).join('')}</tbody>
+        </table>`;
+      }
+      return '';
+    }
+
+    function renderReport() {
+      const rep = currentReport;
+      if (!rep) return;
+      const sum = rep.summary || { total: 0, pass: 0, warn: 0, fail: 0, info: 0 };
+      document.getElementById('sum-total').textContent = sum.total;
+      document.getElementById('sum-pass').textContent = sum.pass;
+      document.getElementById('sum-warn').textContent = sum.warn;
+      document.getElementById('sum-fail').textContent = sum.fail;
+      document.getElementById('sum-info').textContent = sum.info;
+      document.getElementById('sum-time').textContent = rep.generatedAt || '--';
+      document.getElementById('raw-report-json').textContent = JSON.stringify(rep, null, 2);
+
+      const list = (rep.checks || []).filter(c => currentCat === 'ALL' || c.category === currentCat);
+      const container = document.getElementById('checks-container');
+      container.innerHTML = list.map(c => `
+        <div class="check-card">
+          <div class="check-head">
+            <div>
+              <div class="check-title">
+                <span class="badge ${sevBadgeClass(c.severity)}">${escapeHtml(c.severity)}</span>
+                <span>${escapeHtml(c.title)}</span>
+                <span class="badge badge-primary">${escapeHtml(c.category)}</span>
+                <code class="inline">${escapeHtml(c.id)}</code>
+              </div>
+              <div class="muted" style="font-size:11px;margin-top:3px">耗时 ${c.durationMs ?? 0} ms</div>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-sm" onclick="runChecks(['${escapeHtml(c.id)}'])">单测 Run</button>
+              ${(c.recommendations && c.recommendations.length) ? `<button class="btn btn-sm" onclick='copyText(${JSON.stringify(c.recommendations.join("\n"))})'>复制建议</button>` : ''}
+            </div>
+          </div>
+          <p class="check-summary">${escapeHtml(c.summary)}</p>
+          ${renderEvidenceTable(c)}
+          ${(c.recommendations && c.recommendations.length) ? `<div class="recs"><strong>修复建议：</strong><ul>${c.recommendations.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>` : ''}
+          <details>
+            <summary>查看原始 Evidence JSON</summary>
+            <pre class="json-box">${escapeHtml(JSON.stringify(c.evidence || {}, null, 2))}</pre>
+          </details>
+        </div>
+      `).join('');
+    }
+
+    function renderDocs() {
+      const cat = (currentReport && Array.isArray(currentReport.catalog) && currentReport.catalog.length)
+        ? currentReport.catalog
+        : FALLBACK_CATALOG;
+      const q = document.getElementById('doc-search').value.trim().toLowerCase();
+      const filtered = cat.filter(e => {
+        if (!q) return true;
+        return JSON.stringify(e).toLowerCase().includes(q);
+      });
+      document.getElementById('docs-tbody').innerHTML = filtered.map(e => `
+        <tr>
+          <td><code class="inline">${escapeHtml(e.id)}</code><div class="muted" style="font-size:11px;margin-top:4px">${escapeHtml(e.reqRef || '')}</div></td>
+          <td><strong>${escapeHtml(e.title)}</strong><div style="margin-top:4px"><span class="badge badge-primary">${escapeHtml(e.category)}</span></div></td>
+          <td><div><strong>症状：</strong>${escapeHtml(e.symptoms)}</div><div class="muted" style="margin-top:4px"><strong>根因：</strong>${escapeHtml(e.rootCauses)}</div></td>
+          <td>${escapeHtml(e.detectionMethod)}</td>
+          <td style="font-size:12px">${escapeHtml(e.thresholds)}</td>
+          <td style="font-size:12px">${escapeHtml(e.remediation)}</td>
+        </tr>
+      `).join('');
+    }
+
+    // Wire UI
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    document.querySelectorAll('.cat-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        currentCat = btn.dataset.cat;
+        document.querySelectorAll('.cat-btn').forEach(b => b.classList.remove('btn-primary'));
+        btn.classList.add('btn-primary');
+        renderReport();
+      });
+    });
+
+    document.getElementById('btn-ping').addEventListener('click', pingServer);
+    document.getElementById('btn-run-all').addEventListener('click', () => runChecks([]));
+    document.getElementById('btn-export-json').addEventListener('click', () => {
+      if (!currentReport) return;
+      const blob = new Blob([JSON.stringify(currentReport, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `sinbox-debug-report-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      a.click();
+    });
+    document.getElementById('doc-search').addEventListener('input', renderDocs);
+
+    // Boot
+    currentReport = loadEmbedded();
+    if (currentReport) renderReport();
+    renderDocs();
+    pingServer();
+  </script>
+</body>
+</html>

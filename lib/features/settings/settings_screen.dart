@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -268,7 +269,7 @@ class SettingsScreen extends ConsumerWidget {
                     context,
                     title: s.remoteDns,
                     current: settings.remoteDns,
-                    onSave: (v) => notifier.update(settings.copyWith(remoteDns: v)),
+                    onSave: (v) => notifier.syncLegacyDns('dns_remote', v),
                   ),
                 ),
                 const Divider(height: 1),
@@ -283,7 +284,7 @@ class SettingsScreen extends ConsumerWidget {
                     context,
                     title: s.directDns,
                     current: settings.directDns,
-                    onSave: (v) => notifier.update(settings.copyWith(directDns: v)),
+                    onSave: (v) => notifier.syncLegacyDns('dns_direct', v),
                   ),
                 ),
                 const Divider(height: 1),
@@ -338,6 +339,22 @@ class SettingsScreen extends ConsumerWidget {
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => showSurveyFeedbackDialog(context, ref),
                 ),
+                if (Platform.isWindows) ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.troubleshoot_rounded,
+                        color: AppTheme.primaryIndigo),
+                    title: Text(s.launchDebugger),
+                    subtitle: Text(
+                      s.isZh
+                          ? '打开独立诊断工具与手动测试 Dashboard'
+                          : 'Open standalone VPN diagnostic & test dashboard',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                    onTap: () => launchWindowsDebugger(context, s.isZh),
+                  ),
+                ],
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.subject_rounded),
@@ -599,6 +616,35 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+Future<void> launchWindowsDebugger(BuildContext context, bool isZh) async {
+  final exeDir = p.dirname(Platform.resolvedExecutable);
+  final candidates = [
+    p.join(exeDir, 'debug.exe'),
+    p.join(Directory.current.path, 'build', 'windows', 'x64', 'runner', 'Release', 'debug.exe'),
+  ];
+  String? found;
+  for (final c in candidates) {
+    if (await File(c).exists()) {
+      found = c;
+      break;
+    }
+  }
+  if (found == null) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '未找到 debug.exe（请先构建 Windows Release 包）'
+              : 'debug.exe not found (build Windows Release first)'),
+          backgroundColor: AppTheme.accentRed,
+        ),
+      );
+    }
+    return;
+  }
+  await Process.start(found, ['--serve', '--open'], mode: ProcessStartMode.detached);
 }
 
 class _SectionTitle extends StatelessWidget {

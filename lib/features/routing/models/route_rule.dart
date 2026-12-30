@@ -2,10 +2,16 @@ enum RouteMatchType {
   domainSuffix,
   domain,
   domainKeyword,
+  domainRegex,
   ipCidr,
+  sourceIpCidr,
   port,
+  portRange,
+  network,
   protocol,
   processName,
+  processPath,
+  clashMode,
   ipIsPrivate,
   ruleSet;
 
@@ -21,12 +27,18 @@ enum RouteMatchType {
       RouteMatchType.domainSuffix => isZh ? '域名后缀' : 'Domain Suffix',
       RouteMatchType.domain => isZh ? '完整域名' : 'Domain',
       RouteMatchType.domainKeyword => isZh ? '域名关键词' : 'Domain Keyword',
+      RouteMatchType.domainRegex => isZh ? '域名正则' : 'Domain Regex',
       RouteMatchType.ipCidr => 'IP CIDR',
+      RouteMatchType.sourceIpCidr => isZh ? '源 IP CIDR' : 'Source IP CIDR',
       RouteMatchType.port => isZh ? '目标端口' : 'Port',
+      RouteMatchType.portRange => isZh ? '端口范围' : 'Port Range',
+      RouteMatchType.network => isZh ? '网络 (tcp/udp)' : 'Network (tcp/udp)',
       RouteMatchType.protocol => isZh ? '协议' : 'Protocol',
       RouteMatchType.processName => isZh ? '进程名 (Win)' : 'Process (Win)',
+      RouteMatchType.processPath => isZh ? '进程路径 (Win)' : 'Process Path',
+      RouteMatchType.clashMode => isZh ? '模式 (clash_mode)' : 'Clash Mode',
       RouteMatchType.ipIsPrivate => isZh ? '私有/局域网 IP' : 'Private / LAN IP',
-      RouteMatchType.ruleSet => isZh ? '远程规则集 (.srs)' : 'Remote Rule-Set',
+      RouteMatchType.ruleSet => isZh ? '规则集 (rule_set)' : 'Rule-Set',
     };
   }
 }
@@ -35,7 +47,10 @@ enum RouteRuleAction {
   proxy,
   direct,
   reject,
-  group;
+  group,
+  hijackDns,
+  sniff,
+  resolve;
 
   static RouteRuleAction fromString(String? value) {
     return RouteRuleAction.values.firstWhere(
@@ -50,6 +65,9 @@ enum RouteRuleAction {
       RouteRuleAction.direct => isZh ? '直连' : 'DIRECT',
       RouteRuleAction.reject => isZh ? '拦截' : 'REJECT',
       RouteRuleAction.group => isZh ? '订阅组' : 'GROUP',
+      RouteRuleAction.hijackDns => 'HIJACK DNS',
+      RouteRuleAction.sniff => 'SNIFF',
+      RouteRuleAction.resolve => 'RESOLVE',
     };
   }
 }
@@ -64,6 +82,10 @@ class RouteRule {
     this.values = const [],
     this.targetGroupId,
     this.ruleSetUrl,
+    this.ruleSetTags = const [],
+    this.invert = false,
+    this.rejectMethod,
+    this.resolveStrategy,
     this.remark,
   });
 
@@ -75,17 +97,27 @@ class RouteRule {
   final RouteRuleAction action;
   final String? targetGroupId;
   final String? ruleSetUrl;
+  final List<String> ruleSetTags;
+  final bool invert;
+  final String? rejectMethod; // 'default' | 'drop'
+  final String? resolveStrategy; // 'prefer_ipv4' | 'ipv4_only' | ...
   final String? remark;
 
   String summary() {
+    String base;
     if (matchType == RouteMatchType.ipIsPrivate) {
-      return 'ip_is_private = true';
+      base = 'ip_is_private = true';
+    } else if (matchType == RouteMatchType.ruleSet) {
+      if (ruleSetTags.isNotEmpty) {
+        base = ruleSetTags.join(', ');
+      } else {
+        final url = ruleSetUrl?.trim() ?? '';
+        base = url.isEmpty ? 'rule-set' : url;
+      }
+    } else {
+      base = values.join(', ');
     }
-    if (matchType == RouteMatchType.ruleSet) {
-      final url = ruleSetUrl?.trim() ?? '';
-      return url.isEmpty ? 'rule-set' : url;
-    }
-    return values.join(', ');
+    return invert ? 'NOT ($base)' : base;
   }
 
   RouteRule copyWith({
@@ -99,6 +131,12 @@ class RouteRule {
     bool clearTargetGroupId = false,
     String? ruleSetUrl,
     bool clearRuleSetUrl = false,
+    List<String>? ruleSetTags,
+    bool? invert,
+    String? rejectMethod,
+    bool clearRejectMethod = false,
+    String? resolveStrategy,
+    bool clearResolveStrategy = false,
     String? remark,
   }) {
     return RouteRule(
@@ -111,6 +149,13 @@ class RouteRule {
       targetGroupId:
           clearTargetGroupId ? null : (targetGroupId ?? this.targetGroupId),
       ruleSetUrl: clearRuleSetUrl ? null : (ruleSetUrl ?? this.ruleSetUrl),
+      ruleSetTags: ruleSetTags ?? this.ruleSetTags,
+      invert: invert ?? this.invert,
+      rejectMethod:
+          clearRejectMethod ? null : (rejectMethod ?? this.rejectMethod),
+      resolveStrategy: clearResolveStrategy
+          ? null
+          : (resolveStrategy ?? this.resolveStrategy),
       remark: remark ?? this.remark,
     );
   }
@@ -124,6 +169,10 @@ class RouteRule {
         'action': action.name,
         'targetGroupId': targetGroupId,
         'ruleSetUrl': ruleSetUrl,
+        'ruleSetTags': ruleSetTags,
+        'invert': invert,
+        if (rejectMethod != null) 'rejectMethod': rejectMethod,
+        if (resolveStrategy != null) 'resolveStrategy': resolveStrategy,
         'remark': remark,
       };
 
@@ -139,6 +188,12 @@ class RouteRule {
         action: RouteRuleAction.fromString(json['action'] as String?),
         targetGroupId: json['targetGroupId'] as String?,
         ruleSetUrl: json['ruleSetUrl'] as String?,
+        ruleSetTags: (json['ruleSetTags'] as List? ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        invert: json['invert'] as bool? ?? false,
+        rejectMethod: json['rejectMethod'] as String?,
+        resolveStrategy: json['resolveStrategy'] as String?,
         remark: json['remark'] as String?,
       );
 }

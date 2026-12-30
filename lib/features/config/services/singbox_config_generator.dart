@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../profile/models/proxy_node.dart';
+import '../../routing/models/dns_config.dart';
 import '../../routing/models/route_rule.dart';
 import '../../settings/models/app_settings.dart';
 
@@ -15,14 +16,22 @@ class SingBoxConfigGenerator {
     return trimmed.length > 24 ? trimmed.substring(0, 24) : trimmed;
   }
 
+  static bool _isIpLiteral(String host) {
+    final h = host.trim();
+    if (h.isEmpty) return true;
+    final ipv4 = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
+    if (ipv4.hasMatch(h)) return true;
+    if (h.contains(':')) return true;
+    return false;
+  }
+
   /// Generates a sing-box 1.14.x compatible configuration map.
   ///
-  /// Uses modern typed DNS servers (`type: udp` / `type: https`),
+  /// Uses modern typed DNS servers (`type: https`/`udp`/`tcp`/`tls`/`quic`/`h3`/`local`),
+  /// separate `dns.rules` and `route.rules`, shared `route.rule_set`,
   /// `route.default_domain_resolver`, and rule actions (`sniff`, `hijack-dns`,
-  /// `reject`) with no deprecated legacy `block`/`dns` outbounds.
-  ///
-  /// Subscription group auto-failover (`urltest`) is strictly opt-in:
-  /// it is only wired as the default route when `profile.autoFailover == true`.
+  /// `reject`, `predefined`, `resolve`) with zero deprecated fields
+  /// (no `independent_cache`, no per-rule `dns.rules[].strategy`).
   static Map<String, dynamic> generate({
     required ProxyProfile profile,
     List<ProxyProfile> allProfiles = const [],
@@ -67,7 +76,6 @@ class SingBoxConfigGenerator {
     final defaultNodeTag =
         activeIndex >= 0 ? activeNodeTags[activeIndex] : activeNodeTags.first;
 
-    // Group ID -> outbound tag mapping (active group always maps to 'proxy')
     final groupTagMap = <String, String>{profile.id: 'proxy'};
 
     // 2. Build active group selector (plus optional opt-in urltest failover)
@@ -133,7 +141,8 @@ class SingBoxConfigGenerator {
         groupTags.add(unique);
       }
 
-      final groupOutboundTag = allocateTag('group-${_sanitizeTagPart(extraGroup.name)}');
+      final groupOutboundTag =
+          allocateTag('group-${_sanitizeTagPart(extraGroup.name)}');
       groupTagMap[extraGroup.id] = groupOutboundTag;
 
       if (extraGroup.autoFailover) {
@@ -171,23 +180,301 @@ class SingBoxConfigGenerator {
       'tag': 'direct',
     });
 
-    // 4. DNS configuration (sing-box 1.14 typed servers)
-    final dnsRemote = <String, dynamic>{
-      'type': 'https',
-      'tag': 'dns_remote',
-      'server':
-          settings.remoteDns.trim().isEmpty ? '1.1.1.1' : settings.remoteDns.trim(),
-      if (settings.routingMode != RoutingMode.direct) 'detour': 'proxy',
-    };
+    // 4. Shared Rule-Sets (deduplicated merge of settings.ruleSets + legacy rule.ruleSetUrl)
+    final ruleSets = <Map<String, dynamic>>[];
+    final ruleSetTags = <String>{};
+    for (final rs in settings.ruleSets) {
+      final tag = rs.tag.trim();
+      final url = rs.url.trim();
+      if (tag.isEmpty || url.isEmpty || ruleSetTags.contains(tag)) continue;
+      ruleSetTags.add(tag);
+      ruleSets.add({
+        'tag': tag,
+        'type': 'remote',
+        'format': rs.format == 'source' ? 'source' : 'binary',
+        'url': url,
+        if (settings.routingMode != RoutingMode.direct &&
+            rs.downloadDetour == 'proxy')
+          'download_detour': 'proxy',
+        'update_interval':
+            rs.updateInterval.trim().isEmpty ? '1d' : rs.updateInterval.trim(),
+      });
+    }
 
-    final dnsDirect = <String, dynamic>{
-      'type': 'udp',
-      'tag': 'dns_direct',
-      'server':
-          settings.directDns.trim().isEmpty ? '223.5.5.5' : settings.directDns.trim(),
-    };
+    // 5. DNS servers (sing-box 1.14 typed servers)
+    final rawDnsServers = settings.effectiveDnsServers;
+    final dnsServerTags = rawDnsServers
+        .map((e) => e.tag.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
 
-    // 5. Inbounds
+    final dnsServers = <Map<String, dynamic>>[];
+    final emittedDnsTags = <String>{};
+    for (final srv in rawDnsServers) {
+      final tag = srv.tag.trim();
+      if (tag.isEmpty || emittedDnsTags.contains(tag)) continue;
+      emittedDnsTags.add(tag);
+
+      final map = <String, dynamic>{
+        'type': srv.type.name,
+        'tag': tag,
+      };
+
+      if (srv.type != DnsServerType.local) {
+        final serverHost = srv.server.trim().isNotEmpty
+            ? srv.server.trim()
+            : (tag == 'dns_direct' ? '223.5.5.5' : '1.1.1.1');
+        map['server'] = serverHost;
+        if (srv.serverPort != null &&
+            srv.serverPort! > 0 &&
+            srv.serverPort! <= 65535) {
+          map['server_port'] = srv.serverPort;
+        }
+        if ((srv.type == DnsServerType.https || srv.type == DnsServerType.h3) &&
+            srv.path != null &&
+            srv.path!.trim().isNotEmpty) {
+          map['path'] = srv.path!.trim();
+        }
+        if (srv.detour != null &&
+            srv.detour!.isNotEmpty &&
+            srv.detour != 'direct' &&
+            settings.routingMode != RoutingMode.direct) {
+          if (seenTags.contains(srv.detour) || srv.detour == 'proxy') {
+            map['detour'] = srv.detour;
+          }
+        }
+        if (!_isIpLiteral(serverHost)) {
+          final resolver = srv.domainResolver?.trim();
+          if (resolver != null &&
+              resolver.isNotEmpty &&
+              resolver != tag &&
+              dnsServerTags.contains(resolver)) {
+            map['domain_resolver'] = resolver;
+          } else if (tag != 'dns_direct' &&
+              dnsServerTags.contains('dns_direct')) {
+            map['domain_resolver'] = 'dns_direct';
+          } else if (dnsServerTags.contains('dns_local')) {
+            map['domain_resolver'] = 'dns_local';
+          }
+        }
+      }
+      dnsServers.add(map);
+    }
+
+    if (dnsServers.isEmpty) {
+      dnsServers.add({
+        'type': 'udp',
+        'tag': 'dns_direct',
+        'server': '223.5.5.5',
+      });
+      emittedDnsTags.add('dns_direct');
+    }
+
+    // 6. Routing rules (emitted before DNS rules so legacy ruleSetUrl entries are registered)
+    final rules = <Map<String, dynamic>>[
+      {'action': 'sniff'},
+      {'protocol': 'dns', 'action': 'hijack-dns'},
+      {'clash_mode': 'direct', 'outbound': 'direct'},
+      {'clash_mode': 'global', 'outbound': 'proxy'},
+    ];
+    var hasPrivateIpRule = false;
+
+    for (final rule in settings.routeRules) {
+      if (!rule.enabled) continue;
+
+      final clause = <String, dynamic>{};
+      switch (rule.matchType) {
+        case RouteMatchType.ipIsPrivate:
+          hasPrivateIpRule = true;
+          clause['ip_is_private'] = true;
+        case RouteMatchType.domainSuffix:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['domain_suffix'] = vals;
+        case RouteMatchType.domain:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['domain'] = vals;
+        case RouteMatchType.domainKeyword:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['domain_keyword'] = vals;
+        case RouteMatchType.domainRegex:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['domain_regex'] = vals;
+        case RouteMatchType.ipCidr:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['ip_cidr'] = vals;
+        case RouteMatchType.sourceIpCidr:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['source_ip_cidr'] = vals;
+        case RouteMatchType.port:
+          final ports = rule.values
+              .map((e) => int.tryParse(e.trim()))
+              .whereType<int>()
+              .where((p) => p > 0 && p <= 65535)
+              .toList();
+          if (ports.isEmpty) continue;
+          clause['port'] = ports;
+        case RouteMatchType.portRange:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['port_range'] = vals;
+        case RouteMatchType.network:
+          final vals =
+              _cleanValues(rule.values).map((e) => e.toLowerCase()).toList();
+          if (vals.isEmpty) continue;
+          clause['network'] = vals;
+        case RouteMatchType.protocol:
+          final vals =
+              _cleanValues(rule.values).map((e) => e.toLowerCase()).toList();
+          if (vals.isEmpty) continue;
+          clause['protocol'] = vals;
+        case RouteMatchType.processName:
+          if (isAndroid) continue;
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['process_name'] = vals;
+        case RouteMatchType.processPath:
+          if (isAndroid) continue;
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['process_path'] = vals;
+        case RouteMatchType.clashMode:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['clash_mode'] = vals.first;
+        case RouteMatchType.ruleSet:
+          final refs = _cleanValues(rule.ruleSetTags)
+              .where(ruleSetTags.contains)
+              .toList();
+          if (refs.isNotEmpty) {
+            clause['rule_set'] = refs;
+          } else {
+            final url = rule.ruleSetUrl?.trim() ?? '';
+            if (url.isEmpty) continue;
+            var rsTag =
+                'rs_${_sanitizeTagPart(rule.name.isNotEmpty ? rule.name : rule.id)}';
+            var rsSuffix = 2;
+            while (ruleSetTags.contains(rsTag)) {
+              rsTag = 'rs_${_sanitizeTagPart(rule.id)}_$rsSuffix';
+              rsSuffix++;
+            }
+            ruleSetTags.add(rsTag);
+            ruleSets.add({
+              'tag': rsTag,
+              'type': 'remote',
+              'format': 'binary',
+              'url': url,
+              'update_interval': '1d',
+            });
+            clause['rule_set'] = [rsTag];
+          }
+      }
+
+      if (rule.invert) {
+        clause['invert'] = true;
+      }
+
+      switch (rule.action) {
+        case RouteRuleAction.reject:
+          clause['action'] = 'reject';
+          if (rule.rejectMethod == 'drop') {
+            clause['method'] = 'drop';
+          }
+        case RouteRuleAction.direct:
+          clause['outbound'] = 'direct';
+        case RouteRuleAction.proxy:
+          clause['outbound'] = 'proxy';
+        case RouteRuleAction.group:
+          clause['outbound'] = groupTagMap[rule.targetGroupId] ?? 'proxy';
+        case RouteRuleAction.hijackDns:
+          clause['action'] = 'hijack-dns';
+        case RouteRuleAction.sniff:
+          clause['action'] = 'sniff';
+        case RouteRuleAction.resolve:
+          clause['action'] = 'resolve';
+          if (rule.resolveStrategy != null &&
+              rule.resolveStrategy!.trim().isNotEmpty) {
+            clause['strategy'] = rule.resolveStrategy!.trim();
+          }
+      }
+
+      rules.add(clause);
+    }
+
+    if (!hasPrivateIpRule && settings.routeRules.isEmpty && settings.bypassLan) {
+      rules.add({'ip_is_private': true, 'outbound': 'direct'});
+    }
+
+    // 7. DNS rules (separate from route.rules; NO per-rule `strategy` in sing-box 1.14)
+    final dnsRules = <Map<String, dynamic>>[];
+    for (final rule in settings.dnsRules) {
+      if (!rule.enabled) continue;
+      final clause = <String, dynamic>{};
+      switch (rule.matchType) {
+        case DnsRuleMatchType.domainSuffix:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['domain_suffix'] = vals;
+        case DnsRuleMatchType.domain:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['domain'] = vals;
+        case DnsRuleMatchType.domainKeyword:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['domain_keyword'] = vals;
+        case DnsRuleMatchType.domainRegex:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['domain_regex'] = vals;
+        case DnsRuleMatchType.ruleSet:
+          final refs = _cleanValues(rule.ruleSetTags)
+              .where(ruleSetTags.contains)
+              .toList();
+          if (refs.isEmpty) continue;
+          clause['rule_set'] = refs;
+        case DnsRuleMatchType.queryType:
+          final vals =
+              _cleanValues(rule.values).map((e) => e.toUpperCase()).toList();
+          if (vals.isEmpty) continue;
+          clause['query_type'] = vals;
+        case DnsRuleMatchType.clashMode:
+          final vals = _cleanValues(rule.values);
+          if (vals.isEmpty) continue;
+          clause['clash_mode'] = vals.first;
+        case DnsRuleMatchType.ipIsPrivate:
+          clause['ip_is_private'] = true;
+      }
+
+      if (rule.invert) clause['invert'] = true;
+      if (rule.disableCache) clause['disable_cache'] = true;
+
+      switch (rule.action) {
+        case DnsRuleAction.route:
+          final target = rule.serverTag?.trim();
+          if (target == null ||
+              target.isEmpty ||
+              !emittedDnsTags.contains(target)) {
+            continue;
+          }
+          clause['server'] = target;
+        case DnsRuleAction.reject:
+          clause['action'] = 'reject';
+        case DnsRuleAction.predefined:
+          clause['action'] = 'predefined';
+          clause['rcode'] =
+              (rule.rcode?.trim().isNotEmpty == true) ? rule.rcode!.trim() : 'NOERROR';
+      }
+
+      dnsRules.add(clause);
+    }
+
+    // 8. Inbounds
     final inbounds = <Map<String, dynamic>>[
       {
         'type': 'mixed',
@@ -218,103 +505,46 @@ class SingBoxConfigGenerator {
       });
     }
 
-    // 6. Routing rules & remote rule-sets
-    final rules = <Map<String, dynamic>>[
-      {'action': 'sniff'},
-      {'protocol': 'dns', 'action': 'hijack-dns'},
-      {'clash_mode': 'direct', 'outbound': 'direct'},
-      {'clash_mode': 'global', 'outbound': 'proxy'},
-    ];
-    final ruleSets = <Map<String, dynamic>>[];
-    final seenRuleSetTags = <String>{};
-    var hasPrivateIpRule = false;
+    // Resolve final targets safely
+    final effectiveDnsFinal = settings.routingMode == RoutingMode.direct
+        ? (emittedDnsTags.contains('dns_direct')
+            ? 'dns_direct'
+            : emittedDnsTags.first)
+        : (emittedDnsTags.contains(settings.dnsFinal)
+            ? settings.dnsFinal
+            : emittedDnsTags.first);
 
-    for (final rule in settings.routeRules) {
-      if (!rule.enabled) continue;
+    final effectiveDefaultResolver =
+        emittedDnsTags.contains(settings.defaultDomainResolver)
+            ? settings.defaultDomainResolver
+            : (emittedDnsTags.contains('dns_direct')
+                ? 'dns_direct'
+                : emittedDnsTags.first);
 
-      final clause = <String, dynamic>{};
-      switch (rule.matchType) {
-        case RouteMatchType.ipIsPrivate:
-          hasPrivateIpRule = true;
-          clause['ip_is_private'] = true;
-        case RouteMatchType.domainSuffix:
-          final vals = _cleanValues(rule.values);
-          if (vals.isEmpty) continue;
-          clause['domain_suffix'] = vals;
-        case RouteMatchType.domain:
-          final vals = _cleanValues(rule.values);
-          if (vals.isEmpty) continue;
-          clause['domain'] = vals;
-        case RouteMatchType.domainKeyword:
-          final vals = _cleanValues(rule.values);
-          if (vals.isEmpty) continue;
-          clause['domain_keyword'] = vals;
-        case RouteMatchType.ipCidr:
-          final vals = _cleanValues(rule.values);
-          if (vals.isEmpty) continue;
-          clause['ip_cidr'] = vals;
-        case RouteMatchType.port:
-          final ports = rule.values
-              .map((e) => int.tryParse(e.trim()))
-              .whereType<int>()
-              .where((p) => p > 0 && p <= 65535)
-              .toList();
-          if (ports.isEmpty) continue;
-          clause['port'] = ports;
-        case RouteMatchType.protocol:
-          final vals = _cleanValues(rule.values).map((e) => e.toLowerCase()).toList();
-          if (vals.isEmpty) continue;
-          clause['protocol'] = vals;
-        case RouteMatchType.processName:
-          if (isAndroid) continue;
-          final vals = _cleanValues(rule.values);
-          if (vals.isEmpty) continue;
-          clause['process_name'] = vals;
-        case RouteMatchType.ruleSet:
-          final url = rule.ruleSetUrl?.trim() ?? '';
-          if (url.isEmpty) continue;
-          var rsTag = 'rs_${_sanitizeTagPart(rule.name.isNotEmpty ? rule.name : rule.id)}';
-          var rsSuffix = 2;
-          while (seenRuleSetTags.contains(rsTag)) {
-            rsTag = 'rs_${_sanitizeTagPart(rule.id)}_$rsSuffix';
-            rsSuffix++;
-          }
-          seenRuleSetTags.add(rsTag);
-          ruleSets.add({
-            'tag': rsTag,
-            'type': 'remote',
-            'format': 'binary',
-            'url': url,
-            'update_interval': '1d',
-          });
-          clause['rule_set'] = [rsTag];
-      }
+    final effectiveRouteFinal = settings.routingMode == RoutingMode.direct
+        ? 'direct'
+        : (settings.routeFinal == 'direct' ||
+                settings.routeFinal == 'proxy' ||
+                seenTags.contains(settings.routeFinal)
+            ? settings.routeFinal
+            : 'proxy');
 
-      switch (rule.action) {
-        case RouteRuleAction.reject:
-          clause['action'] = 'reject';
-        case RouteRuleAction.direct:
-          clause['outbound'] = 'direct';
-        case RouteRuleAction.proxy:
-          clause['outbound'] = 'proxy';
-        case RouteRuleAction.group:
-          clause['outbound'] = groupTagMap[rule.targetGroupId] ?? 'proxy';
-      }
-
-      rules.add(clause);
-    }
-
-    // Legacy fallback if routeRules has no explicit private IP rule
-    if (!hasPrivateIpRule && settings.routeRules.isEmpty && settings.bypassLan) {
-      rules.add({'ip_is_private': true, 'outbound': 'direct'});
-    }
+    final dns = <String, dynamic>{
+      'servers': dnsServers,
+      if (dnsRules.isNotEmpty) 'rules': dnsRules,
+      'final': effectiveDnsFinal,
+      'strategy': settings.dnsStrategy.singBoxValue,
+      if (settings.dnsDisableCache) 'disable_cache': true,
+      if (settings.dnsReverseMapping) 'reverse_mapping': true,
+    };
 
     final route = <String, dynamic>{
-      'default_domain_resolver': 'dns_direct',
-      if (!isAndroid) 'auto_detect_interface': true,
+      'default_domain_resolver': effectiveDefaultResolver,
+      if (!isAndroid && settings.autoDetectInterface)
+        'auto_detect_interface': true,
       if (ruleSets.isNotEmpty) 'rule_set': ruleSets,
       'rules': rules,
-      'final': settings.routingMode == RoutingMode.direct ? 'direct' : 'proxy',
+      'final': effectiveRouteFinal,
     };
 
     return {
@@ -322,16 +552,7 @@ class SingBoxConfigGenerator {
         'level': settings.logLevel,
         'timestamp': true,
       },
-      'dns': {
-        'servers': [
-          dnsRemote,
-          dnsDirect,
-        ],
-        'final': settings.routingMode == RoutingMode.direct
-            ? 'dns_direct'
-            : 'dns_remote',
-        'strategy': settings.enableIpv6 ? 'prefer_ipv4' : 'ipv4_only',
-      },
+      'dns': dns,
       'inbounds': inbounds,
       'outbounds': outbounds,
       'route': route,

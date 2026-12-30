@@ -1,7 +1,11 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sin_box_ui/features/config/services/singbox_config_generator.dart';
 import 'package:sin_box_ui/features/profile/models/proxy_node.dart';
 import 'package:sin_box_ui/features/profile/services/uri_parser.dart';
+import 'package:sin_box_ui/features/routing/models/dns_config.dart';
 import 'package:sin_box_ui/features/routing/models/route_rule.dart';
 import 'package:sin_box_ui/features/settings/models/app_settings.dart';
 
@@ -219,5 +223,152 @@ void main() {
     final androidInbounds =
         (androidVpn['inbounds'] as List).cast<Map<String, dynamic>>();
     expect(androidInbounds.any((i) => i['type'] == 'tun'), isFalse);
+  });
+
+  test('emits native sing-box 1.14 separate DNS, Route rules, shared rule_set with zero deprecations', () async {
+    final validDummyNode = ProxyUriParser.parseSingle(
+      'vless://00000000-0000-0000-0000-000000000000@example.com:443'
+      '?security=reality&sni=www.example.org&fp=chrome'
+      '&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=1234&flow=xtls-rprx-vision#TestNode',
+    );
+    final profile = ProxyProfile(
+      id: 'p_native',
+      name: 'NativeTest',
+      nodes: [validDummyNode],
+      selectedNodeId: validDummyNode.id,
+      updatedAt: DateTime(2026, 1, 1),
+    );
+    final settings = AppSettings(
+      serviceMode: ServiceMode.systemProxy,
+      dnsStrategy: DnsStrategy.preferIpv4,
+      dnsFinal: 'dns_remote',
+      defaultDomainResolver: 'dns_direct',
+      routeFinal: 'proxy',
+      dnsServers: const [
+        DnsServerConfig(
+          tag: 'dns_remote',
+          type: DnsServerType.https,
+          server: '1.1.1.1',
+          path: '/dns-query',
+          detour: 'proxy',
+        ),
+        DnsServerConfig(
+          tag: 'dns_dot',
+          type: DnsServerType.tls,
+          server: 'dns.google',
+          serverPort: 853,
+          detour: 'proxy',
+          domainResolver: 'dns_direct',
+        ),
+        DnsServerConfig(
+          tag: 'dns_direct',
+          type: DnsServerType.udp,
+          server: '223.5.5.5',
+        ),
+        DnsServerConfig(
+          tag: 'dns_local',
+          type: DnsServerType.local,
+        ),
+      ],
+      ruleSets: const [
+        RuleSetConfig(
+          tag: 'geosite-cn',
+          url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
+        ),
+      ],
+      dnsRules: const [
+        DnsRule(
+          id: 'd1',
+          name: 'CN RuleSet DNS',
+          matchType: DnsRuleMatchType.ruleSet,
+          ruleSetTags: ['geosite-cn'],
+          action: DnsRuleAction.route,
+          serverTag: 'dns_direct',
+        ),
+        DnsRule(
+          id: 'd2',
+          name: 'Suppress HTTPS',
+          matchType: DnsRuleMatchType.queryType,
+          values: ['HTTPS', 'SVCB'],
+          action: DnsRuleAction.predefined,
+          rcode: 'NOERROR',
+        ),
+        DnsRule(
+          id: 'd3',
+          name: 'Reject Ad Regex',
+          matchType: DnsRuleMatchType.domainRegex,
+          values: [r'^ad\..*'],
+          action: DnsRuleAction.reject,
+        ),
+      ],
+      routeRules: const [
+        RouteRule(
+          id: 'rt1',
+          name: 'LAN',
+          matchType: RouteMatchType.ipIsPrivate,
+          action: RouteRuleAction.direct,
+        ),
+        RouteRule(
+          id: 'rt2',
+          name: 'CN RuleSet Direct',
+          matchType: RouteMatchType.ruleSet,
+          ruleSetTags: ['geosite-cn'],
+          action: RouteRuleAction.direct,
+        ),
+        RouteRule(
+          id: 'rt3',
+          name: 'Block QUIC Drop',
+          matchType: RouteMatchType.protocol,
+          values: ['quic'],
+          action: RouteRuleAction.reject,
+          rejectMethod: 'drop',
+        ),
+        RouteRule(
+          id: 'rt4',
+          name: 'Resolve Example',
+          matchType: RouteMatchType.domainSuffix,
+          values: ['example.com'],
+          action: RouteRuleAction.resolve,
+          resolveStrategy: 'prefer_ipv4',
+        ),
+      ],
+    );
+
+    final cfg = SingBoxConfigGenerator.generate(
+      profile: profile,
+      settings: settings,
+      isAndroid: false,
+    );
+
+    final dns = cfg['dns'] as Map<String, dynamic>;
+    expect(dns.containsKey('independent_cache'), isFalse);
+    expect(dns['strategy'], 'prefer_ipv4');
+    final dnsRules = (dns['rules'] as List).cast<Map<String, dynamic>>();
+    expect(dnsRules.length, 3);
+    for (final dr in dnsRules) {
+      expect(dr.containsKey('strategy'), isFalse);
+    }
+
+    final route = cfg['route'] as Map<String, dynamic>;
+    expect((route['rule_set'] as List).length, 1);
+    expect(route['default_domain_resolver'], 'dns_direct');
+
+    // Validate against real bundled sing-box.exe 1.14.12 when available
+    final bin = File('assets/bin/windows/sing-box.exe');
+    if (Platform.isWindows && await bin.exists()) {
+      final tmp = File(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}sb_cfg_test_${DateTime.now().microsecondsSinceEpoch}.json',
+      );
+      await tmp.writeAsString(jsonEncode(cfg));
+      try {
+        final res = await Process.run(bin.path, ['check', '-c', tmp.path]);
+        final combined = '${res.stderr}\n${res.stdout}'.trim();
+        expect(res.exitCode, 0, reason: 'sing-box check failed: $combined');
+        expect(combined.toUpperCase(), isNot(contains('WARN')));
+        expect(combined.toUpperCase(), isNot(contains('FATAL')));
+      } finally {
+        if (await tmp.exists()) await tmp.delete();
+      }
+    }
   });
 }

@@ -17,6 +17,8 @@ class PostHogAnalyticsClient {
   PostHogAnalyticsClient({
     String? proxyBaseUrl,
     this.appId = AppBuildInfo.posthogAppId,
+    this.projectId = AppBuildInfo.posthogProjectId,
+    this.projectToken = AppBuildInfo.posthogProjectToken,
     this.publicBaseUrl = AppBuildInfo.posthogPublicBaseUrl,
     http.Client? client,
   })  : proxyBaseUrl =
@@ -25,6 +27,8 @@ class PostHogAnalyticsClient {
 
   final String proxyBaseUrl;
   final String appId;
+  final String projectId;
+  final String projectToken;
   final String publicBaseUrl;
   final http.Client? _client;
 
@@ -97,6 +101,7 @@ class PostHogAnalyticsClient {
             '\$lib': 'posthog-flutter-sdk',
             '\$lib_version': AppBuildInfo.appVersion,
             '\$app_id': appId,
+            if (projectToken.isNotEmpty) '\$project_token': projectToken,
             '\$os': Platform.operatingSystem,
             ...properties,
           },
@@ -124,7 +129,10 @@ class PostHogAnalyticsClient {
       final res = await c
           .post(
             Uri.parse('$proxyBaseUrl/api/capture'),
-            headers: const {'Content-Type': 'application/json'},
+            headers: {
+              'Content-Type': 'application/json',
+              if (projectId.isNotEmpty) 'X-Project-Id': projectId,
+            },
             body: jsonEncode(payload),
           )
           .timeout(const Duration(seconds: 6));
@@ -202,7 +210,10 @@ class PostHogAnalyticsClient {
       final res = await c
           .post(
             Uri.parse('$proxyBaseUrl/api/surveys/responses'),
-            headers: const {'Content-Type': 'application/json'},
+            headers: {
+              'Content-Type': 'application/json',
+              if (projectId.isNotEmpty) 'X-Project-Id': projectId,
+            },
             body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 10));

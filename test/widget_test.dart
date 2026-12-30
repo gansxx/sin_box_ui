@@ -81,7 +81,10 @@ void main() {
 
     await tester.tap(find.text('路由'));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('路由规则 (Route Rules)'), findsOneWidget);
+    expect(find.text('路由与 DNS 规则'), findsOneWidget);
+    expect(find.text('Route 路由'), findsOneWidget);
+    expect(find.text('DNS 解析'), findsOneWidget);
+    expect(find.text('Rule-Sets 规则集'), findsOneWidget);
     expect(find.text('Bypass LAN / Private IPs'), findsOneWidget);
 
     await tester.tap(find.text('IP检测'));

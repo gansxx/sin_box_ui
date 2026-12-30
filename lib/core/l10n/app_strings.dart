@@ -96,6 +96,17 @@ class AppStrings {
   String get autoModeActive => isZh ? '自动故障转移运行中' : 'Auto-Failover Active';
   String get autoCurrentNode => isZh ? '当前自动选中' : 'Auto-selected';
   String get switchBackAuto => isZh ? '恢复自动' : 'Back to Auto';
+  String get expandNodes => isZh ? '展开节点并手动切换' : 'Show & Switch Nodes';
+  String get collapseNodes => isZh ? '收起节点列表' : 'Hide Nodes';
+  String get manualOverrideHint =>
+      isZh ? '当前已手动锁定节点' : 'Manually pinned node';
+  String get connectivityChecking =>
+      isZh ? '正在自动检测连通性与延迟...' : 'Checking connectivity & latency...';
+  String get connectivityOk => isZh ? '已连通' : 'Reachable';
+  String get connectivityFail =>
+      isZh ? '连通性异常（点击查看诊断）' : 'Unreachable (tap to diagnose)';
+  String get switchNodeSuccess => isZh ? '已切换节点并触发测速' : 'Switched node & testing';
+  String get activateGroup => isZh ? '启用此订阅组' : 'Activate Group';
 
   // Proxies
   String get proxiesTitle => isZh ? '节点列表' : 'Proxies';
@@ -104,11 +115,34 @@ class AppStrings {
   String get activeNode => isZh ? '当前节点' : 'Active';
   String get timeout => isZh ? '超时' : 'Timeout';
 
-  // Route Rules
-  String get routingTitle => isZh ? '路由规则 (Route Rules)' : 'Route Rules';
+  // Route & DNS Rules (sing-box 1.14)
+  String get routingTitle => isZh ? '路由与 DNS 规则' : 'Route & DNS';
+  String get tabRouteRules => isZh ? 'Route 路由' : 'Route';
+  String get tabDnsRules => isZh ? 'DNS 解析' : 'DNS';
+  String get tabRuleSets => isZh ? 'Rule-Sets 规则集' : 'Rule-Sets';
   String get addRule => isZh ? '新增规则' : 'Add Rule';
   String get editRule => isZh ? '编辑规则' : 'Edit Rule';
+  String get addDnsServer => isZh ? '新增 DNS 服务器' : 'Add DNS Server';
+  String get editDnsServer => isZh ? '编辑 DNS 服务器' : 'Edit DNS Server';
+  String get addDnsRule => isZh ? '新增 DNS 规则' : 'Add DNS Rule';
+  String get editDnsRule => isZh ? '编辑 DNS 规则' : 'Edit DNS Rule';
+  String get addRuleSet => isZh ? '新增规则集' : 'Add Rule-Set';
+  String get editRuleSet => isZh ? '编辑规则集' : 'Edit Rule-Set';
+  String get dnsServers => isZh ? 'DNS 服务器' : 'DNS Servers';
+  String get dnsRulesLabel => isZh ? 'DNS 分流规则' : 'DNS Rules';
+  String get dnsFinal => isZh ? '默认 DNS (final)' : 'Default DNS (final)';
+  String get dnsStrategyLabel => isZh ? '解析策略 (strategy)' : 'Strategy';
+  String get dnsDisableCache => isZh ? '禁用缓存' : 'Disable Cache';
+  String get dnsReverseMapping => isZh ? '反向映射' : 'Reverse Mapping';
+  String get routeFinal => isZh ? '默认路由出口 (final)' : 'Default Route (final)';
+  String get defaultDomainResolver =>
+      isZh ? '默认域名解析器' : 'Default Domain Resolver';
+  String get autoDetectInterface =>
+      isZh ? '自动探测出口网卡' : 'Auto-Detect Interface';
+  String get invertMatch => isZh ? '反转匹配 (invert)' : 'Invert Match';
   String get presets => isZh ? '预设模板' : 'Presets';
+  String get launchDebugger =>
+      isZh ? '启动网络诊断 (debug.exe)' : 'Launch Debugger (debug.exe)';
   String get ruleName => isZh ? '规则名称' : 'Rule Name';
   String get matchType => isZh ? '匹配类型' : 'Match Type';
   String get matchValues =>

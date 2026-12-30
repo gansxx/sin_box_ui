@@ -8,6 +8,8 @@ void main() {
       final client = PostHogAnalyticsClient(
         proxyBaseUrl: 'https://proxy.example.com',
         appId: 'sin-box-ui',
+        projectId: 'proj_fb639d2f1a',
+        projectToken: 'phc_0a042974c6e3c5c7ada020dc',
       );
       final payload = client.buildCapturePayload(
         event: 'vpn_connected',
@@ -22,9 +24,11 @@ void main() {
       expect(evt['distinct_id'], 'anon_1234');
       final props = evt['properties'] as Map<String, dynamic>;
       expect(props['\$app_id'], 'sin-box-ui');
+      expect(props['\$project_token'], 'phc_0a042974c6e3c5c7ada020dc');
       expect(props['\$lib'], 'posthog-flutter-sdk');
       expect(props['service_mode'], 'systemProxy');
       expect(payload.containsKey('api_key'), isFalse);
+      expect(payload.toString().contains('phk_'), isFalse);
     });
 
     test('parses live Analyze PostHog Survey definition JSON schema', () {

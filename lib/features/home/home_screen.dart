@@ -45,6 +45,69 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     };
   }
 
+  Future<void> _showQuickNodeSwitcher(BuildContext context, AppStrings s) async {
+    final profile = ref.read(profilesProvider).activeProfile;
+    if (profile == null || profile.nodes.isEmpty) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        shrinkWrap: true,
+        itemCount: profile.nodes.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 6),
+        itemBuilder: (ctx, i) {
+          final node = profile.nodes[i];
+          final selected = node.id == profile.selectedNode?.id;
+          final d = node.latencyMs;
+          final dColor = d == null
+              ? Colors.grey
+              : d < 250
+                  ? AppTheme.primaryEmerald
+                  : d < 600
+                      ? AppTheme.accentAmber
+                      : AppTheme.accentRed;
+          return ListTile(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            leading: Icon(
+              selected
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              color: selected ? AppTheme.primaryEmerald : null,
+            ),
+            title: Text(
+              node.tag,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+            ),
+            subtitle: Text(
+              '${node.protocolBadge} · ${node.server}:${node.serverPort}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, fontFamily: AppTheme.monoFont),
+            ),
+            trailing: Text(
+              d != null ? '$d ms' : '--',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                fontFamily: AppTheme.monoFont,
+                color: dColor,
+              ),
+            ),
+            onTap: () {
+              Navigator.pop(ctx);
+              ref.read(connectionProvider.notifier).switchNode(profile, node);
+            },
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
@@ -306,6 +369,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                     ),
                             ),
                             const SizedBox(width: 8),
+                            if (activeProfile != null &&
+                                activeProfile.nodes.length > 1) ...[
+                              IconButton.filledTonal(
+                                tooltip: s.expandNodes,
+                                onPressed: () =>
+                                    _showQuickNodeSwitcher(context, s),
+                                icon: const Icon(Icons.swap_horiz_rounded,
+                                    size: 18),
+                              ),
+                              const SizedBox(width: 4),
+                            ],
                             FilledButton.tonal(
                               onPressed: () =>
                                   ref.read(navIndexProvider.notifier).state = 1,
@@ -438,6 +512,84 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                             color: ringColor,
                           ),
                         ),
+                        if (isConnected) ...[
+                          const SizedBox(height: 8),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: conn.connectivityStatus ==
+                                    ConnectivityStatus.unreachable
+                                ? () => ref
+                                    .read(navIndexProvider.notifier)
+                                    .state = 5
+                                : () => ref
+                                    .read(connectionProvider.notifier)
+                                    .testActiveDelay(),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (conn.connectivityStatus ==
+                                            ConnectivityStatus.reachable
+                                        ? AppTheme.primaryEmerald
+                                        : conn.connectivityStatus ==
+                                                ConnectivityStatus.unreachable
+                                            ? AppTheme.accentRed
+                                            : AppTheme.accentAmber)
+                                    .withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (conn.connectivityStatus ==
+                                      ConnectivityStatus.checking)
+                                    const SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  else
+                                    Icon(
+                                      conn.connectivityStatus ==
+                                              ConnectivityStatus.reachable
+                                          ? Icons.verified_rounded
+                                          : Icons.warning_amber_rounded,
+                                      size: 14,
+                                      color: conn.connectivityStatus ==
+                                              ConnectivityStatus.reachable
+                                          ? AppTheme.primaryEmerald
+                                          : AppTheme.accentRed,
+                                    ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    conn.connectivityStatus ==
+                                            ConnectivityStatus.checking
+                                        ? s.connectivityChecking
+                                        : conn.connectivityStatus ==
+                                                ConnectivityStatus.reachable
+                                            ? '${s.connectivityOk}${conn.connectivityMessage != null ? ' · ${conn.connectivityMessage}' : ''}'
+                                            : s.connectivityFail,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: conn.connectivityStatus ==
+                                              ConnectivityStatus.reachable
+                                          ? AppTheme.primaryEmerald
+                                          : conn.connectivityStatus ==
+                                                  ConnectivityStatus.unreachable
+                                              ? AppTheme.accentRed
+                                              : cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                         if (isError && conn.errorMessage != null) ...[
                           const SizedBox(height: 8),
                           Container(

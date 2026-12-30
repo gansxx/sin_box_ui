@@ -191,48 +191,109 @@ class ClashApiClient {
     }
   }
 
-  /// Fetches the public exit IP and optional latency through the local mixed proxy.
-  static Future<({String? ip, int? latencyMs, String? error})> verifyExitIp(
+  /// Verifies proxy connectivity and fetches public exit IP through the local
+  /// mixed proxy, with automatic fallback endpoints.
+  static Future<
+      ({
+        bool reachable,
+        String? ip,
+        int? latencyMs,
+        String? probeUrl,
+        String? error,
+      })> verifyExitIp(
     int mixedPort, {
-    Duration timeout = const Duration(seconds: 10),
+    Duration timeout = const Duration(seconds: 8),
   }) async {
     final client = HttpClient();
     client.connectionTimeout = timeout;
     client.findProxy = (_) => 'PROXY 127.0.0.1:$mixedPort';
     try {
-      final sw = Stopwatch()..start();
-      final req204 = await client
-          .getUrl(Uri.parse('https://www.gstatic.com/generate_204'))
-          .timeout(timeout);
-      final res204 = await req204.close().timeout(timeout);
-      await res204.drain<void>();
-      sw.stop();
-      final latency = (res204.statusCode == 204 || res204.statusCode == 200)
-          ? sw.elapsedMilliseconds
-          : null;
+      int? latency;
+      bool reachable = false;
+      String? hitProbeUrl;
+      String? lastErr;
 
-      final reqIp = await client
-          .getUrl(Uri.parse('https://api.ipify.org?format=json'))
-          .timeout(timeout);
-      final resIp = await reqIp.close().timeout(timeout);
-      final body = await resIp.transform(utf8.decoder).join().timeout(timeout);
-      if (resIp.statusCode == 200) {
-        final decoded = jsonDecode(body);
-        if (decoded is Map && decoded['ip'] is String) {
-          return (
-            ip: decoded['ip'] as String,
-            latencyMs: latency,
-            error: null,
-          );
+      const probeUrls = [
+        'https://www.gstatic.com/generate_204',
+        'https://cp.cloudflare.com/generate_204',
+      ];
+      for (final probe in probeUrls) {
+        try {
+          final sw = Stopwatch()..start();
+          final req = await client.getUrl(Uri.parse(probe)).timeout(timeout);
+          final res = await req.close().timeout(timeout);
+          await res.drain<void>();
+          sw.stop();
+          if (res.statusCode == 204 || res.statusCode == 200) {
+            latency = sw.elapsedMilliseconds;
+            reachable = true;
+            hitProbeUrl = probe;
+            break;
+          }
+          lastErr = 'HTTP ${res.statusCode} ($probe)';
+        } catch (e) {
+          lastErr = e.toString();
         }
       }
+
+      String? exitIp;
+      try {
+        final reqIp = await client
+            .getUrl(Uri.parse('https://api.ipify.org?format=json'))
+            .timeout(timeout);
+        final resIp = await reqIp.close().timeout(timeout);
+        final body = await resIp.transform(utf8.decoder).join().timeout(timeout);
+        if (resIp.statusCode == 200) {
+          final decoded = jsonDecode(body);
+          if (decoded is Map && decoded['ip'] is String) {
+            exitIp = decoded['ip'] as String;
+            reachable = true;
+          }
+        } else {
+          lastErr ??= 'HTTP ${resIp.statusCode}';
+        }
+      } catch (e) {
+        lastErr ??= e.toString();
+      }
+
+      if (exitIp == null) {
+        try {
+          final reqTrace = await client
+              .getUrl(Uri.parse('https://1.1.1.1/cdn-cgi/trace'))
+              .timeout(timeout);
+          final resTrace = await reqTrace.close().timeout(timeout);
+          final body =
+              await resTrace.transform(utf8.decoder).join().timeout(timeout);
+          if (resTrace.statusCode == 200) {
+            for (final line in const LineSplitter().convert(body)) {
+              if (line.startsWith('ip=')) {
+                final candidate = line.substring(3).trim();
+                if (candidate.isNotEmpty) {
+                  exitIp = candidate;
+                  reachable = true;
+                  break;
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
       return (
-        ip: null,
+        reachable: reachable,
+        ip: exitIp,
         latencyMs: latency,
-        error: 'HTTP ${resIp.statusCode}',
+        probeUrl: hitProbeUrl,
+        error: reachable ? null : lastErr,
       );
     } catch (e) {
-      return (ip: null, latencyMs: null, error: e.toString());
+      return (
+        reachable: false,
+        ip: null,
+        latencyMs: null,
+        probeUrl: null,
+        error: e.toString(),
+      );
     } finally {
       client.close(force: true);
     }

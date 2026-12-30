@@ -11,6 +11,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../config/services/singbox_config_generator.dart';
 import '../core/services/clash_api_client.dart';
+import '../settings/settings_screen.dart' show launchWindowsDebugger;
 import '../state/app_providers.dart';
 
 class LogsScreen extends ConsumerStatefulWidget {
@@ -119,6 +120,17 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
     return Scaffold(
       appBar: AppBar(
         title: Text(s.logsTitle),
+        actions: [
+          if (Platform.isWindows)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: FilledButton.tonalIcon(
+                onPressed: () => launchWindowsDebugger(context, s.isZh),
+                icon: const Icon(Icons.troubleshoot_rounded, size: 16),
+                label: Text(s.isZh ? '诊断工具' : 'Debug'),
+              ),
+            ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           tabs: [

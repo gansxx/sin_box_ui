@@ -16,6 +16,7 @@ import '../ip_check/models/ip_check_models.dart';
 import '../ip_check/services/ip_check_service.dart';
 import '../profile/models/proxy_node.dart';
 import '../profile/services/uri_parser.dart';
+import '../routing/models/dns_config.dart';
 import '../routing/models/route_rule.dart';
 import '../settings/models/app_settings.dart';
 import '../update/services/self_update_service.dart';
@@ -109,6 +110,112 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     final item = list.removeAt(oldIndex);
     list.insert(newIndex.clamp(0, list.length), item);
     await update(state.copyWith(routeRules: list));
+  }
+
+  Future<void> addDnsServer(DnsServerConfig server) async {
+    final next = [...state.effectiveDnsServers, server];
+    await update(state.copyWith(dnsServers: next));
+  }
+
+  Future<void> updateDnsServer(String originalTag, DnsServerConfig server) async {
+    final next = state.effectiveDnsServers
+        .map((s) => s.tag == originalTag ? server : s)
+        .toList();
+    var nextRemote = state.remoteDns;
+    var nextDirect = state.directDns;
+    if (server.tag == 'dns_remote' && server.server.isNotEmpty) {
+      nextRemote = server.server;
+    } else if (server.tag == 'dns_direct' && server.server.isNotEmpty) {
+      nextDirect = server.server;
+    }
+    var nextDnsFinal = state.dnsFinal == originalTag ? server.tag : state.dnsFinal;
+    var nextResolver = state.defaultDomainResolver == originalTag
+        ? server.tag
+        : state.defaultDomainResolver;
+    await update(state.copyWith(
+      dnsServers: next,
+      remoteDns: nextRemote,
+      directDns: nextDirect,
+      dnsFinal: nextDnsFinal,
+      defaultDomainResolver: nextResolver,
+    ));
+  }
+
+  Future<void> deleteDnsServer(String tag) async {
+    final current = state.effectiveDnsServers;
+    if (current.length <= 1) return;
+    final next = current.where((s) => s.tag != tag).toList();
+    final fallbackTag = next.first.tag;
+    await update(state.copyWith(
+      dnsServers: next,
+      dnsFinal: state.dnsFinal == tag ? fallbackTag : state.dnsFinal,
+      defaultDomainResolver: state.defaultDomainResolver == tag
+          ? fallbackTag
+          : state.defaultDomainResolver,
+    ));
+  }
+
+  Future<void> syncLegacyDns(String tag, String serverAddress) async {
+    final addr = serverAddress.trim();
+    if (addr.isEmpty) return;
+    final current = [...state.effectiveDnsServers];
+    final idx = current.indexWhere((s) => s.tag == tag);
+    if (idx >= 0) {
+      current[idx] = current[idx].copyWith(server: addr);
+    }
+    await update(state.copyWith(
+      dnsServers: current,
+      remoteDns: tag == 'dns_remote' ? addr : state.remoteDns,
+      directDns: tag == 'dns_direct' ? addr : state.directDns,
+    ));
+  }
+
+  Future<void> addDnsRule(DnsRule rule) async {
+    await update(state.copyWith(dnsRules: [...state.dnsRules, rule]));
+  }
+
+  Future<void> updateDnsRule(DnsRule rule) async {
+    final next =
+        state.dnsRules.map((r) => r.id == rule.id ? rule : r).toList();
+    await update(state.copyWith(dnsRules: next));
+  }
+
+  Future<void> toggleDnsRule(String ruleId, bool enabled) async {
+    final next = state.dnsRules
+        .map((r) => r.id == ruleId ? r.copyWith(enabled: enabled) : r)
+        .toList();
+    await update(state.copyWith(dnsRules: next));
+  }
+
+  Future<void> deleteDnsRule(String ruleId) async {
+    final next = state.dnsRules.where((r) => r.id != ruleId).toList();
+    await update(state.copyWith(dnsRules: next));
+  }
+
+  Future<void> reorderDnsRules(int oldIndex, int newIndex) async {
+    final list = [...state.dnsRules];
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    final item = list.removeAt(oldIndex);
+    list.insert(newIndex.clamp(0, list.length), item);
+    await update(state.copyWith(dnsRules: list));
+  }
+
+  Future<void> addRuleSet(RuleSetConfig rs) async {
+    final next = [...state.ruleSets.where((e) => e.tag != rs.tag), rs];
+    await update(state.copyWith(ruleSets: next));
+  }
+
+  Future<void> updateRuleSet(String originalTag, RuleSetConfig rs) async {
+    final next = state.ruleSets
+        .map((e) => e.tag == originalTag ? rs : e)
+        .toList();
+    await update(state.copyWith(ruleSets: next));
+  }
+
+  Future<void> deleteRuleSet(String tag) async {
+    final next = state.ruleSets.where((e) => e.tag != tag).toList();
+    await update(state.copyWith(ruleSets: next));
   }
 }
 
@@ -450,6 +557,13 @@ final logsProvider = StateNotifierProvider<LogsNotifier, List<CoreLogEntry>>((re
 // ---------------------------------------------------------------------------
 // Connection Provider
 // ---------------------------------------------------------------------------
+enum ConnectivityStatus {
+  unknown,
+  checking,
+  reachable,
+  unreachable,
+}
+
 class ConnectionStateData {
   const ConnectionStateData({
     this.status = CoreConnectionState.disconnected,
@@ -464,6 +578,10 @@ class ConnectionStateData {
     this.autoSelectedNodeTag,
     this.proxySelectedTag,
     this.errorMessage,
+    this.connectivityStatus = ConnectivityStatus.unknown,
+    this.connectivityMessage,
+    this.lastCheckedAt,
+    this.testingGroupId,
     this.testingIp = false,
     this.testingDelay = false,
     this.coreVersion = AppBuildInfo.singBoxVersion,
@@ -481,6 +599,10 @@ class ConnectionStateData {
   final String? autoSelectedNodeTag;
   final String? proxySelectedTag;
   final String? errorMessage;
+  final ConnectivityStatus connectivityStatus;
+  final String? connectivityMessage;
+  final DateTime? lastCheckedAt;
+  final String? testingGroupId;
   final bool testingIp;
   final bool testingDelay;
   final String coreVersion;
@@ -509,6 +631,13 @@ class ConnectionStateData {
     bool clearProxySelected = false,
     String? errorMessage,
     bool clearError = false,
+    ConnectivityStatus? connectivityStatus,
+    String? connectivityMessage,
+    bool clearConnectivityMessage = false,
+    DateTime? lastCheckedAt,
+    bool clearLastCheckedAt = false,
+    String? testingGroupId,
+    bool clearTestingGroupId = false,
     bool? testingIp,
     bool? testingDelay,
     String? coreVersion,
@@ -530,6 +659,14 @@ class ConnectionStateData {
           ? null
           : (proxySelectedTag ?? this.proxySelectedTag),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      connectivityStatus: connectivityStatus ?? this.connectivityStatus,
+      connectivityMessage: clearConnectivityMessage
+          ? null
+          : (connectivityMessage ?? this.connectivityMessage),
+      lastCheckedAt:
+          clearLastCheckedAt ? null : (lastCheckedAt ?? this.lastCheckedAt),
+      testingGroupId:
+          clearTestingGroupId ? null : (testingGroupId ?? this.testingGroupId),
       testingIp: testingIp ?? this.testingIp,
       testingDelay: testingDelay ?? this.testingDelay,
       coreVersion: coreVersion ?? this.coreVersion,
@@ -553,6 +690,7 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   Timer? _groupPollTimer;
   int _lastNativeTx = 0;
   int _lastNativeRx = 0;
+  int _connectionEpoch = 0;
 
   Future<void> _loadCoreVersion() async {
     final ver = await _ref.read(coreEngineProvider).getCoreVersion();
@@ -566,15 +704,22 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
     if (!mounted) return;
     if (next == CoreConnectionState.connected) {
       final now = DateTime.now();
+      _connectionEpoch++;
+      final epoch = _connectionEpoch;
       state = state.copyWith(
         status: next,
         connectedAt: now,
         elapsed: Duration.zero,
+        connectivityStatus: ConnectivityStatus.checking,
+        clearConnectivityMessage: true,
         clearError: true,
       );
       _ref.read(configDirtyProvider.notifier).state = false;
       _startTimers();
+      // Auto-detect active node latency, connectivity & group delays on connect.
+      unawaited(_runPostConnectChecks(epoch: epoch, testAllGroupNodes: true));
     } else if (next == CoreConnectionState.disconnected) {
+      _connectionEpoch++;
       _stopTimers();
       _lastNativeTx = 0;
       _lastNativeRx = 0;
@@ -583,6 +728,10 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
         clearConnectedAt: true,
         clearAutoSelected: true,
         clearProxySelected: true,
+        connectivityStatus: ConnectivityStatus.unknown,
+        clearConnectivityMessage: true,
+        clearLastCheckedAt: true,
+        clearTestingGroupId: true,
         elapsed: Duration.zero,
         upSpeed: 0,
         downSpeed: 0,
@@ -768,18 +917,182 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
     }
   }
 
-  Future<void> switchNode(ProxyProfile profile, ProxyNode node) async {
+  Future<void> _runPostConnectChecks({
+    required int epoch,
+    bool testAllGroupNodes = true,
+  }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    if (!mounted || !state.isConnected || epoch != _connectionEpoch) return;
+
+    final profile = _ref.read(profilesProvider).activeProfile;
+    final activeNode = profile?.selectedNode;
+    if (profile == null || activeNode == null) return;
+
+    final settings = _ref.read(settingsProvider);
+    final api = ClashApiClient(port: settings.clashApiPort);
+    final profilesNotifier = _ref.read(profilesProvider.notifier);
+
+    state = state.copyWith(
+      connectivityStatus: ConnectivityStatus.checking,
+      clearConnectivityMessage: true,
+      testingDelay: true,
+      testingIp: true,
+    );
+
+    final activeTag =
+        (profile.autoFailover && state.autoSelectedNodeTag != null)
+            ? state.autoSelectedNodeTag!
+            : activeNode.tag;
+
+    int? clashDelay;
+    ({
+      bool reachable,
+      String? ip,
+      int? latencyMs,
+      String? probeUrl,
+      String? error,
+    })? exitRes;
+
+    await Future.wait([
+      () async {
+        clashDelay = await api.testDelay(activeTag, timeoutMs: 5000);
+      }(),
+      () async {
+        exitRes = await ClashApiClient.verifyExitIp(
+          settings.mixedPort,
+          timeout: const Duration(seconds: 7),
+        );
+      }(),
+    ]);
+
+    if (!mounted || !state.isConnected || epoch != _connectionEpoch) return;
+
+    final bestLatency = clashDelay ?? exitRes?.latencyMs;
+    final isReachable = (exitRes?.reachable ?? false) || clashDelay != null;
+    final now = DateTime.now();
+
+    if (bestLatency != null) {
+      await profilesNotifier.updateNodeLatency(
+        profile.id,
+        activeNode.id,
+        bestLatency,
+      );
+    }
+
+    final msg = isReachable
+        ? 'OK${exitRes?.ip != null ? ' · ${exitRes!.ip}' : ''}${bestLatency != null ? ' · $bestLatency ms' : ''}'
+        : (exitRes?.error ?? 'Proxy probe timed out');
+
+    state = state.copyWith(
+      latencyMs: bestLatency,
+      clearLatency: bestLatency == null,
+      exitIp: exitRes?.ip ?? state.exitIp,
+      connectivityStatus: isReachable
+          ? ConnectivityStatus.reachable
+          : ConnectivityStatus.unreachable,
+      connectivityMessage: msg,
+      lastCheckedAt: now,
+      testingDelay: false,
+      testingIp: false,
+    );
+
+    _ref.read(logsProvider.notifier).add(
+          isReachable
+              ? 'Auto connectivity check: REACHABLE ($msg)'
+              : 'Auto connectivity check: UNREACHABLE ($msg)',
+          level: isReachable ? 'info' : 'warn',
+        );
+
+    if (testAllGroupNodes && profile.nodes.length > 1) {
+      await _testGroupNodesInBatches(profile, api, epoch);
+    }
+  }
+
+  Future<void> _testGroupNodesInBatches(
+    ProxyProfile profile,
+    ClashApiClient api,
+    int epoch,
+  ) async {
+    if (!mounted || !state.isConnected || epoch != _connectionEpoch) return;
+    final profilesNotifier = _ref.read(profilesProvider.notifier);
+    state = state.copyWith(testingGroupId: profile.id);
+    try {
+      const batchSize = 5;
+      final nodes = profile.nodes;
+      for (var i = 0; i < nodes.length; i += batchSize) {
+        if (!mounted || !state.isConnected || epoch != _connectionEpoch) return;
+        final chunk = nodes.skip(i).take(batchSize).toList();
+        await Future.wait(
+          chunk.map((node) async {
+            final d = await api.testDelay(node.tag, timeoutMs: 5000);
+            if (!mounted || epoch != _connectionEpoch) return;
+            await profilesNotifier.updateNodeLatency(profile.id, node.id, d);
+            final activeId = _ref.read(profilesProvider).activeProfile?.selectedNodeId;
+            if (node.id == activeId && mounted && d != null) {
+              state = state.copyWith(latencyMs: d);
+            }
+          }),
+        );
+      }
+      if (mounted && state.isConnected && epoch == _connectionEpoch) {
+        await _refreshAutoSelectedNode();
+      }
+    } finally {
+      if (mounted) state = state.copyWith(clearTestingGroupId: true);
+    }
+  }
+
+  Future<void> switchNode(
+    ProxyProfile profile,
+    ProxyNode node, {
+    bool activateGroup = false,
+  }) async {
+    final currentActiveId = _ref.read(profilesProvider).activeProfile?.id;
+    final isSameGroup = profile.id == currentActiveId;
     await _ref.read(profilesProvider.notifier).selectNode(profile.id, node.id);
+
+    if (!isSameGroup) {
+      if (activateGroup) {
+        await _ref.read(profilesProvider.notifier).selectProfile(profile.id);
+        if (state.isConnected) {
+          await connect();
+        }
+      }
+      return;
+    }
+
     if (state.isConnected) {
       final settings = _ref.read(settingsProvider);
       try {
         await ClashApiClient(port: settings.clashApiPort)
             .selectProxy('proxy', node.tag);
-        state = state.copyWith(proxySelectedTag: node.tag);
+        _connectionEpoch++;
+        final epoch = _connectionEpoch;
+        state = state.copyWith(
+          proxySelectedTag: node.tag,
+          connectivityStatus: ConnectivityStatus.checking,
+          clearConnectivityMessage: true,
+        );
         _ref.read(logsProvider.notifier).add('Switched active node -> ${node.tag}');
+        unawaited(_runPostConnectChecks(epoch: epoch, testAllGroupNodes: false));
       } catch (_) {
         await connect();
       }
+    }
+  }
+
+  Future<void> testGroupNodes(ProxyProfile profile) async {
+    if (!state.isConnected) return;
+    final currentActiveId = _ref.read(profilesProvider).activeProfile?.id;
+    if (profile.id != currentActiveId) return;
+    final settings = _ref.read(settingsProvider);
+    final api = ClashApiClient(port: settings.clashApiPort);
+    final epoch = _connectionEpoch;
+    state = state.copyWith(testingDelay: true);
+    try {
+      await _testGroupNodesInBatches(profile, api, epoch);
+    } finally {
+      if (mounted) state = state.copyWith(testingDelay: false);
     }
   }
 

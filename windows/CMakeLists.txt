@@ -55,6 +55,9 @@ add_subdirectory("runner")
 # Dedicated standalone auto-updater executable.
 add_subdirectory("updater")
 
+# Dedicated standalone Windows VPN network debugger executable.
+add_subdirectory("debugger")
+
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
@@ -80,6 +83,17 @@ install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
 
 install(TARGETS sin_box_updater RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
+
+install(TARGETS debug RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)
+
+set(DEBUG_DASHBOARD_HTML "${CMAKE_CURRENT_SOURCE_DIR}/../docs/work_showcase_and_debug_dashboard.html")
+if(EXISTS "${DEBUG_DASHBOARD_HTML}")
+  install(FILES "${DEBUG_DASHBOARD_HTML}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    RENAME "debug_dashboard.html"
+    COMPONENT Runtime)
+endif()
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)

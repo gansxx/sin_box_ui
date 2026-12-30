@@ -63,7 +63,7 @@ jobs:
         shell: pwsh
         run: |
           $rel = "build\windows\x64\runner\Release"
-          foreach ($f in @("sin_box_ui.exe", "sin_box_updater.exe", "sing-box.exe", "wintun.dll")) {
+          foreach ($f in @("sin_box_ui.exe", "sin_box_updater.exe", "debug.exe", "debug_dashboard.html", "sing-box.exe", "wintun.dll")) {
             $p = Join-Path $rel $f
             if (-not (Test-Path $p)) { throw "Missing required bundle file: $p" }
             Write-Host "OK: $p ($((Get-Item $p).Length) bytes)"
@@ -74,6 +74,7 @@ jobs:
         run: |
           Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "SinBoxUI-windows-x64.zip" -Force
           Copy-Item -Force "build\windows\x64\runner\Release\sin_box_updater.exe" "sin_box_updater.exe"
+          Copy-Item -Force "build\windows\x64\runner\Release\debug.exe" "debug.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -81,6 +82,7 @@ jobs:
           path: |
             SinBoxUI-windows-x64.zip
             sin_box_updater.exe
+            debug.exe
 
   build-android:
     name: Build Android Release
@@ -176,4 +178,5 @@ jobs:
           files: |
             artifacts/SinBoxUI-windows-x64.zip
             artifacts/sin_box_updater.exe
+            artifacts/debug.exe
             artifacts/*.apk

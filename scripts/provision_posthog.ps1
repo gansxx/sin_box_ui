@@ -47,13 +47,14 @@ $resp = Invoke-RestMethod -Method Post `
 $textPayload = $resp.result.content[0].text
 $parsed = $textPayload | ConvertFrom-Json
 $projectId = $parsed.project.id
+$projectToken = $parsed.project.project_token
 $phk = $parsed.credentials.ingest_api_key
 
 if ([string]::IsNullOrWhiteSpace($phk)) {
   throw "create_project did not return credentials.ingest_api_key. Response summary: project=$($parsed.project.id)"
 }
 
-Write-Host "Created PostHog project id=$projectId (app_id=$AppId, survey=$($parsed.survey.id))"
+Write-Host "Created PostHog project id=$projectId token=$projectToken (app_id=$AppId, survey=$($parsed.survey.id))"
 Write-Host "Binding project-scoped phk_ key to Cloudflare Worker '$WorkerName'..."
 
 $tmpSecretFile = Join-Path $env:TEMP ("phk_" + [Guid]::NewGuid().ToString("N") + ".json")
