@@ -14,6 +14,7 @@ import '../core/services/clash_api_client.dart';
 import '../core/services/core_engine.dart';
 import '../diagnostics/diagnostics_dialog.dart';
 import '../state/app_providers.dart';
+import 'services/log_file_service.dart';
 
 class LogsScreen extends ConsumerStatefulWidget {
   const LogsScreen({super.key});
@@ -191,6 +192,95 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
                           _pausedSnapshot = List<CoreLogEntry>.from(logs);
                         }
                       }),
+                    ),
+                    IconButton(
+                      tooltip: s.refreshLogs,
+                      icon: const Icon(Icons.refresh_rounded, size: 19),
+                      onPressed: () async {
+                        setState(() {
+                          _paused = false;
+                          _pausedSnapshot = null;
+                        });
+                        await ref.read(logsProvider.notifier).refresh();
+                        if (!context.mounted) return;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (_scrollCtrl.hasClients) {
+                            _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+                          }
+                        });
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            duration: const Duration(seconds: 1),
+                            content: Text(s.logsRefreshed),
+                          ),
+                        );
+                      },
+                    ),
+                    IconButton(
+                      tooltip: s.exportLogs,
+                      icon: const Icon(Icons.save_alt_rounded, size: 18),
+                      onPressed: () async {
+                        if (filteredLogs.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(s.noLogsToSave)),
+                          );
+                          return;
+                        }
+                        try {
+                          final savedFile =
+                              await LogFileService.exportEntries(filteredLogs);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('${s.logsSavedTo}: ${savedFile.path}'),
+                              action: SnackBarAction(
+                                label: s.copyPath,
+                                onPressed: () {
+                                  Clipboard.setData(
+                                    ClipboardData(text: savedFile.path),
+                                  );
+                                },
+                              ),
+                            ),
+                          );
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Save failed: $e')),
+                          );
+                        }
+                      },
+                    ),
+                    FilterChip(
+                      label: Text(
+                        s.autoSaveChip,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      selected: settings.saveLogsToFile,
+                      onSelected: (selected) {
+                        ref.read(settingsProvider.notifier).update(
+                              settings.copyWith(saveLogsToFile: selected),
+                            );
+                      },
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '${filteredLogs.length}/${settings.maxLogEntries}',
+                        style: TextStyle(
+                          fontFamily: AppTheme.monoFont,
+                          fontSize: 11,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
                     ),
                     IconButton(
                       tooltip: s.copy,

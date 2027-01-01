@@ -376,6 +376,41 @@ class SettingsScreen extends ConsumerWidget {
                     },
                   ),
                 ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.save_outlined),
+                  title: Text(s.saveLogsToFile),
+                  subtitle: Text(
+                    s.saveLogsToFileSubtitle,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  value: settings.saveLogsToFile,
+                  onChanged: (v) =>
+                      notifier.update(settings.copyWith(saveLogsToFile: v)),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.memory_rounded),
+                  title: Text(s.maxLogEntries),
+                  trailing: DropdownButton<int>(
+                    value: const [200, 500, 1000, 2000]
+                            .contains(settings.maxLogEntries)
+                        ? settings.maxLogEntries
+                        : 500,
+                    underline: const SizedBox.shrink(),
+                    items: const [
+                      DropdownMenuItem(value: 200, child: Text('200')),
+                      DropdownMenuItem(value: 500, child: Text('500')),
+                      DropdownMenuItem(value: 1000, child: Text('1000')),
+                      DropdownMenuItem(value: 2000, child: Text('2000')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) {
+                        notifier.update(settings.copyWith(maxLogEntries: v));
+                      }
+                    },
+                  ),
+                ),
               ],
             ),
           ),

@@ -197,6 +197,8 @@ void main() {
     expect(tun['interface_name'], 'mytun01');
     expect(tun['auto_route'], isFalse);
     expect(tun['strict_route'], isFalse);
+    expect(tun['dns_mode'], 'native');
+    expect(tun.containsKey('route_exclude_address'), isFalse);
     expect(tun['mtu'], 1500);
     expect(tun['endpoint_independent_nat'], isTrue);
     expect((tun['address'] as List), contains('fdfe:dcba:9876::1/126'));
@@ -223,6 +225,126 @@ void main() {
     final androidInbounds =
         (androidVpn['inbounds'] as List).cast<Map<String, dynamic>>();
     expect(androidInbounds.any((i) => i['type'] == 'tun'), isFalse);
+  });
+
+  test('Windows TUN mode avoids Tailscale DNS unpack errors and excludes CGNAT', () async {
+    final validDummyNode = ProxyUriParser.parseSingle(
+      'vless://00000000-0000-0000-0000-000000000000@example.com:443'
+      '?security=reality&sni=www.example.org&fp=chrome'
+      '&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=1234&flow=xtls-rprx-vision#TestNode',
+    );
+    final profile = ProxyProfile(
+      id: 'p_ts',
+      name: 'TailscaleTest',
+      nodes: [validDummyNode],
+      selectedNodeId: validDummyNode.id,
+      updatedAt: DateTime(2026, 1, 1),
+    );
+
+    final v4Cfg = SingBoxConfigGenerator.generate(
+      profile: profile,
+      settings: const AppSettings(
+        serviceMode: ServiceMode.vpn,
+        tunAutoRoute: true,
+        strictRoute: true,
+        enableIpv6: false,
+      ),
+      isAndroid: false,
+    );
+    final v4Tun = (v4Cfg['inbounds'] as List)
+        .cast<Map<String, dynamic>>()
+        .firstWhere((i) => i['type'] == 'tun');
+    expect(v4Tun['dns_mode'], 'native');
+    expect(v4Tun['route_exclude_address'], equals(['100.64.0.0/10']));
+
+    final v4Rules = ((v4Cfg['route'] as Map)['rules'] as List)
+        .cast<Map<String, dynamic>>();
+    final cgnatIdx = v4Rules.indexWhere(
+      (r) =>
+          (r['ip_cidr'] as List?)?.contains('100.64.0.0/10') == true &&
+          r['outbound'] == 'direct',
+    );
+    final hijackIdx = v4Rules.indexWhere(
+      (r) => r['protocol'] == 'dns' && r['action'] == 'hijack-dns',
+    );
+    final gwDropIdx = v4Rules.indexWhere(
+      (r) =>
+          (r['ip_cidr'] as List?)?.contains('172.19.0.2/32') == true &&
+          r['action'] == 'reject' &&
+          r['method'] == 'drop',
+    );
+    expect(cgnatIdx, greaterThanOrEqualTo(0));
+    expect(hijackIdx, greaterThan(cgnatIdx));
+    expect(gwDropIdx, greaterThan(hijackIdx));
+
+    final v6Cfg = SingBoxConfigGenerator.generate(
+      profile: profile,
+      settings: const AppSettings(
+        serviceMode: ServiceMode.vpn,
+        tunAutoRoute: true,
+        strictRoute: true,
+        enableIpv6: true,
+      ),
+      isAndroid: false,
+    );
+    final v6Tun = (v6Cfg['inbounds'] as List)
+        .cast<Map<String, dynamic>>()
+        .firstWhere((i) => i['type'] == 'tun');
+    expect(v6Tun['dns_mode'], 'native');
+    expect(
+      v6Tun['route_exclude_address'],
+      equals(['100.64.0.0/10', 'fd7a:115c:a1e0::/48']),
+    );
+    final v6Rules = ((v6Cfg['route'] as Map)['rules'] as List)
+        .cast<Map<String, dynamic>>();
+    expect(
+      v6Rules.any(
+        (r) =>
+            (r['ip_cidr'] as List?)?.contains('fd7a:115c:a1e0::/48') == true &&
+            r['outbound'] == 'direct',
+      ),
+      isTrue,
+    );
+    expect(
+      v6Rules.any(
+        (r) =>
+            (r['ip_cidr'] as List?)?.contains('fdfe:dcba:9876::2/128') == true &&
+            r['action'] == 'reject' &&
+            r['method'] == 'drop',
+      ),
+      isTrue,
+    );
+
+    // Validate generated Windows TUN configs against real sing-box.exe 1.14.12
+    final candidates = [
+      File('assets/bin/windows/sing-box.exe'),
+      File(r'G:\Download\google\SinBoxUI-windows-x64\sing-box.exe'),
+    ];
+    File? bin;
+    for (final c in candidates) {
+      if (await c.exists()) {
+        bin = c;
+        break;
+      }
+    }
+    if (Platform.isWindows && bin != null) {
+      for (final entry in {'v4': v4Cfg, 'v6': v6Cfg}.entries) {
+        final tmp = File(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}sb_tun_ts_${entry.key}_${DateTime.now().microsecondsSinceEpoch}.json',
+        );
+        await tmp.writeAsString(jsonEncode(entry.value));
+        try {
+          final res = await Process.run(bin.path, ['check', '-c', tmp.path]);
+          final combined = '${res.stderr}\n${res.stdout}'.trim();
+          expect(res.exitCode, 0,
+              reason: 'sing-box check (${entry.key}) failed: $combined');
+          expect(combined.toUpperCase(), isNot(contains('WARN')));
+          expect(combined.toUpperCase(), isNot(contains('FATAL')));
+        } finally {
+          if (await tmp.exists()) await tmp.delete();
+        }
+      }
+    }
   });
 
   test('emits native sing-box 1.14 separate DNS, Route rules, shared rule_set with zero deprecations', () async {

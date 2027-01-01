@@ -90,6 +90,8 @@ class AppSettings {
     this.remoteDns = '1.1.1.1',
     this.directDns = '223.5.5.5',
     this.logLevel = 'info',
+    this.saveLogsToFile = false,
+    this.maxLogEntries = 500,
     this.customDirectDomains = const [],
     this.customBlockDomains = const [],
     this.routeRules = const [],
@@ -140,6 +142,8 @@ class AppSettings {
   final String remoteDns;
   final String directDns;
   final String logLevel;
+  final bool saveLogsToFile;
+  final int maxLogEntries;
   final List<String> customDirectDomains;
   final List<String> customBlockDomains;
   final List<RouteRule> routeRules;
@@ -200,6 +204,8 @@ class AppSettings {
     String? remoteDns,
     String? directDns,
     String? logLevel,
+    bool? saveLogsToFile,
+    int? maxLogEntries,
     List<String>? customDirectDomains,
     List<String>? customBlockDomains,
     List<RouteRule>? routeRules,
@@ -235,6 +241,8 @@ class AppSettings {
       remoteDns: remoteDns ?? this.remoteDns,
       directDns: directDns ?? this.directDns,
       logLevel: logLevel ?? this.logLevel,
+      saveLogsToFile: saveLogsToFile ?? this.saveLogsToFile,
+      maxLogEntries: (maxLogEntries ?? this.maxLogEntries).clamp(100, 2000),
       customDirectDomains: customDirectDomains ?? this.customDirectDomains,
       customBlockDomains: customBlockDomains ?? this.customBlockDomains,
       routeRules: routeRules ?? this.routeRules,
@@ -273,6 +281,8 @@ class AppSettings {
         'remoteDns': remoteDns,
         'directDns': directDns,
         'logLevel': logLevel,
+        'saveLogsToFile': saveLogsToFile,
+        'maxLogEntries': maxLogEntries,
         'customDirectDomains': customDirectDomains,
         'customBlockDomains': customBlockDomains,
         'routeRules': effectiveRouteRules.map((e) => e.toJson()).toList(),
@@ -429,6 +439,9 @@ class AppSettings {
       remoteDns: remoteDns,
       directDns: directDns,
       logLevel: json['logLevel'] as String? ?? 'info',
+      saveLogsToFile: json['saveLogsToFile'] as bool? ?? false,
+      maxLogEntries:
+          ((json['maxLogEntries'] as num?)?.toInt() ?? 500).clamp(100, 2000),
       customDirectDomains: directDomains,
       customBlockDomains: blockDomains,
       routeRules: activeGrp?.rules ?? parsedRules,

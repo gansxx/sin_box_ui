@@ -295,9 +295,26 @@ class SingBoxConfigGenerator {
     }
 
     // 6. Routing rules (emitted before DNS rules so legacy ruleSetUrl entries are registered)
+    final isWindowsTun = !isAndroid && settings.serviceMode == ServiceMode.vpn;
+    final tailscaleCidrs = <String>[
+      '100.64.0.0/10',
+      if (settings.enableIpv6) 'fd7a:115c:a1e0::/48',
+    ];
+    final tunGatewayCidrs = <String>[
+      '172.19.0.2/32',
+      if (settings.enableIpv6) 'fdfe:dcba:9876::2/128',
+    ];
     final rules = <Map<String, dynamic>>[
       {'action': 'sniff'},
+      if (isWindowsTun)
+        {'ip_cidr': tailscaleCidrs, 'outbound': 'direct'},
       {'protocol': 'dns', 'action': 'hijack-dns'},
+      if (isWindowsTun)
+        {
+          'ip_cidr': tunGatewayCidrs,
+          'action': 'reject',
+          'method': 'drop',
+        },
       {'clash_mode': 'direct', 'outbound': 'direct'},
       {'clash_mode': 'global', 'outbound': 'proxy'},
     ];
@@ -524,6 +541,8 @@ class SingBoxConfigGenerator {
         'mtu': settings.mtu,
         'auto_route': settings.tunAutoRoute,
         'strict_route': settings.strictRoute,
+        'dns_mode': 'native',
+        if (settings.tunAutoRoute) 'route_exclude_address': tailscaleCidrs,
         'stack': settings.tunStack.name,
         'endpoint_independent_nat': true,
       });

@@ -190,6 +190,18 @@ class AppStrings {
   String get resume => isZh ? '继续' : 'Resume';
   String get searchHint => isZh ? '搜索...' : 'Search...';
   String get noConnections => isZh ? '暂无活跃连接' : 'No active connections';
+  String get saveLogsToFile => isZh ? '保存日志到文件' : 'Save Logs to File';
+  String get saveLogsToFileSubtitle => isZh
+      ? '自动写入本地日志文件（单文件上限 5MB 自动轮转）'
+      : 'Persist core logs to file (auto-rotates at 5 MB)';
+  String get maxLogEntries => isZh ? '内存日志条数上限' : 'In-Memory Log Limit';
+  String get exportLogs => isZh ? '保存日志' : 'Save Logs';
+  String get logsSavedTo => isZh ? '日志已保存至' : 'Logs saved to';
+  String get copyPath => isZh ? '复制路径' : 'Copy Path';
+  String get refreshLogs => isZh ? '刷新日志' : 'Refresh Logs';
+  String get logsRefreshed => isZh ? '日志已刷新' : 'Logs refreshed';
+  String get noLogsToSave => isZh ? '暂无日志可保存' : 'No logs to save';
+  String get autoSaveChip => isZh ? '自动保存' : 'Auto-Save';
 
   // Settings
   String get settingsTitle => isZh ? '设置' : 'Settings';

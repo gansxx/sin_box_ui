@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../logs/services/log_file_service.dart';
 import '../../settings/models/app_settings.dart';
 import 'windows_proxy_service.dart';
 import 'windows_tun_helper.dart';
@@ -103,6 +104,11 @@ class WindowsCoreEngine implements CoreEngine {
   final _statsController = StreamController<NativeStatsEvent>.broadcast();
 
   Process? _process;
+  IOSink? _directLogSink;
+  bool _saveLogsToFile = false;
+  String? _logDirPath;
+  String? _elevatedLogPath;
+  int _directLogBytes = 0;
   StreamSubscription<String>? _stdoutSub;
   StreamSubscription<String>? _stderrSub;
   Timer? _elevatedTailTimer;
@@ -197,6 +203,83 @@ class WindowsCoreEngine implements CoreEngine {
     return 'unknown';
   }
 
+  void setSaveLogsToFile(bool enabled) {
+    _saveLogsToFile = enabled;
+    if (!enabled) {
+      final sink = _directLogSink;
+      _directLogSink = null;
+      _directLogBytes = 0;
+      if (sink != null) {
+        unawaited(sink.flush().then((_) => sink.close()).catchError((_) {}));
+      }
+      return;
+    }
+    if (_process != null && _directLogSink == null && _logDirPath != null) {
+      try {
+        final directLogFile = File(p.join(_logDirPath!, 'sing-box.log'));
+        _directLogBytes =
+            directLogFile.existsSync() ? directLogFile.lengthSync() : 0;
+        _directLogSink = directLogFile.openWrite(mode: FileMode.append);
+      } catch (_) {
+        _directLogSink = null;
+        _directLogBytes = 0;
+      }
+    }
+  }
+
+  void _writeDirectLogLine(String clean) {
+    if (!_saveLogsToFile) return;
+    final sink = _directLogSink;
+    if (sink == null) return;
+    try {
+      sink.writeln(clean);
+      _directLogBytes += utf8.encode(clean).length + 1;
+      if (_directLogBytes >= LogFileService.maxLogFileBytes &&
+          _logDirPath != null) {
+        final oldSink = _directLogSink;
+        _directLogSink = null;
+        _directLogBytes = 0;
+        final dirPath = _logDirPath!;
+        final currentFile = File(p.join(dirPath, 'sing-box.log'));
+        final backupFile = File(p.join(dirPath, 'sing-box.log.1'));
+        unawaited(() async {
+          try {
+            await oldSink?.flush();
+            await oldSink?.close();
+          } catch (_) {}
+          try {
+            if (await backupFile.exists()) {
+              await backupFile.delete();
+            }
+            if (await currentFile.exists()) {
+              await currentFile.rename(backupFile.path);
+            }
+          } catch (_) {}
+          if (_saveLogsToFile && _process != null && _directLogSink == null) {
+            try {
+              _directLogSink = currentFile.openWrite(mode: FileMode.write);
+              _directLogBytes = 0;
+            } catch (_) {
+              _directLogSink = null;
+            }
+          }
+        }());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _closeDirectLogSink() async {
+    final sink = _directLogSink;
+    _directLogSink = null;
+    _directLogBytes = 0;
+    if (sink != null) {
+      try {
+        await sink.flush();
+        await sink.close();
+      } catch (_) {}
+    }
+  }
+
   @override
   Future<void> start({
     required String configJson,
@@ -204,10 +287,12 @@ class WindowsCoreEngine implements CoreEngine {
   }) async {
     await stop();
     _stopping = false;
+    _saveLogsToFile = settings.saveLogsToFile;
     _stateController.add(CoreConnectionState.connecting);
 
     final bin = await _resolveBinaryPath();
     final configFile = await _writeConfigFile(configJson);
+    _logDirPath = configFile.parent.path;
     _log('Using core binary: $bin');
 
     final checkResult = await Process.run(
@@ -247,6 +332,7 @@ class WindowsCoreEngine implements CoreEngine {
       final logPath = p.join(supDir, 'sing-box-tun.log');
       final pidPath = p.join(supDir, 'sing-box-tun.pid');
       final stopPath = p.join(supDir, 'sing-box-tun.stop');
+      _elevatedLogPath = logPath;
       final scriptPath = await WindowsTunHelper.writeElevatedSupervisorScript(
         dir: supDir,
         singBoxBin: bin,
@@ -288,6 +374,17 @@ class WindowsCoreEngine implements CoreEngine {
 
       _startElevatedLogTail(logPath, '$logPath.err');
     } else {
+      _directLogBytes = 0;
+      if (_saveLogsToFile) {
+        try {
+          final directLogFile =
+              File(p.join(configFile.parent.path, 'sing-box.log'));
+          _directLogSink = directLogFile.openWrite(mode: FileMode.write);
+        } catch (_) {
+          _directLogSink = null;
+        }
+      }
+
       final proc = await Process.start(
         bin,
         ['run', '-c', configFile.path],
@@ -300,8 +397,11 @@ class WindowsCoreEngine implements CoreEngine {
           .transform(const LineSplitter())
           .listen((line) {
         final clean = CoreLogEntry.sanitize(line).trim();
-        if (clean.isNotEmpty && !_logController.isClosed) {
-          _logController.add(CoreLogEntry.parse(clean));
+        if (clean.isNotEmpty) {
+          _writeDirectLogLine(clean);
+          if (!_logController.isClosed) {
+            _logController.add(CoreLogEntry.parse(clean));
+          }
         }
       });
       _stderrSub = proc.stderr
@@ -309,8 +409,11 @@ class WindowsCoreEngine implements CoreEngine {
           .transform(const LineSplitter())
           .listen((line) {
         final clean = CoreLogEntry.sanitize(line).trim();
-        if (clean.isNotEmpty && !_logController.isClosed) {
-          _logController.add(CoreLogEntry.parse(clean));
+        if (clean.isNotEmpty) {
+          _writeDirectLogLine(clean);
+          if (!_logController.isClosed) {
+            _logController.add(CoreLogEntry.parse(clean));
+          }
         }
       });
 
@@ -450,6 +553,10 @@ class WindowsCoreEngine implements CoreEngine {
     _elevatedOutPending.clear();
     _elevatedErrPending.clear();
 
+    final elevatedLogPath = _elevatedLogPath;
+    _elevatedLogPath = null;
+    final saveLogsSnapshot = _saveLogsToFile;
+
     if (proc != null) {
       proc.kill(ProcessSignal.sigterm);
       try {
@@ -459,6 +566,8 @@ class WindowsCoreEngine implements CoreEngine {
       }
       _log('sing-box core stopped.');
     }
+
+    await _closeDirectLogSink();
 
     if (wasElevated && stopPath != null) {
       try {
@@ -471,6 +580,14 @@ class WindowsCoreEngine implements CoreEngine {
           await Future<void>.delayed(const Duration(milliseconds: 200));
         }
       } catch (_) {}
+      if (!saveLogsSnapshot && elevatedLogPath != null) {
+        for (final path in [elevatedLogPath, '$elevatedLogPath.err']) {
+          try {
+            final f = File(path);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+        }
+      }
       _log('Elevated sing-box TUN core stopped.');
     }
 
@@ -484,6 +601,12 @@ class WindowsCoreEngine implements CoreEngine {
     _elevatedTailTimer?.cancel();
     if (_process != null || _elevatedRunning) {
       unawaited(stop());
+    } else {
+      final sink = _directLogSink;
+      _directLogSink = null;
+      if (sink != null) {
+        unawaited(sink.close().catchError((_) {}));
+      }
     }
     _stateController.close();
     _logController.close();

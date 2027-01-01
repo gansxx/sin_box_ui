@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,6 +15,7 @@ import '../core/services/core_engine.dart';
 import '../core/services/windows_tun_helper.dart';
 import '../ip_check/models/ip_check_models.dart';
 import '../ip_check/services/ip_check_service.dart';
+import '../logs/services/log_file_service.dart';
 import '../profile/models/proxy_node.dart';
 import '../profile/services/uri_parser.dart';
 import '../routing/models/dns_config.dart';
@@ -867,41 +869,136 @@ final profilesProvider =
 });
 
 // ---------------------------------------------------------------------------
-// Logs Provider
+// Logs Provider (memory-bounded ring buffer with coalesced UI updates)
 // ---------------------------------------------------------------------------
 class LogsNotifier extends StateNotifier<List<CoreLogEntry>> {
-  LogsNotifier(CoreEngine engine) : super(const []) {
-    _sub = engine.logStream.listen((entry) {
-      if (!mounted) return;
-      final next = [...state, entry];
-      state = next.length > _maxLogs ? next.sublist(next.length - _maxLogs) : next;
+  LogsNotifier(
+    CoreEngine engine, {
+    int initialMaxEntries = 500,
+    Future<List<CoreLogEntry>> Function(int maxLines)? loadFromDisk,
+  })  : _maxEntries = initialMaxEntries.clamp(100, 2000),
+        _loadFromDisk = loadFromDisk,
+        super(const []) {
+    _sub = engine.logStream.listen(_enqueue);
+  }
+
+  static const Duration _flushInterval = Duration(milliseconds: 150);
+
+  final ListQueue<CoreLogEntry> _ring = ListQueue<CoreLogEntry>();
+  final Future<List<CoreLogEntry>> Function(int maxLines)? _loadFromDisk;
+  int _maxEntries;
+  Timer? _flushTimer;
+  StreamSubscription<CoreLogEntry>? _sub;
+
+  int get maxEntries => _maxEntries;
+
+  void _trim() {
+    while (_ring.length > _maxEntries) {
+      _ring.removeFirst();
+    }
+  }
+
+  void _emit() {
+    if (!mounted) return;
+    state = _ring.isEmpty
+        ? const []
+        : List<CoreLogEntry>.unmodifiable(_ring);
+  }
+
+  void _enqueue(CoreLogEntry entry) {
+    if (!mounted) return;
+    _ring.addLast(entry);
+    _trim();
+    _flushTimer ??= Timer(_flushInterval, () {
+      _flushTimer = null;
+      _emit();
     });
   }
 
-  static const int _maxLogs = 2000;
-  StreamSubscription<CoreLogEntry>? _sub;
+  void setMaxEntries(int limit) {
+    final clamped = limit.clamp(100, 2000);
+    if (_maxEntries == clamped && _ring.length <= clamped) return;
+    _maxEntries = clamped;
+    _trim();
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _emit();
+  }
 
   void add(String message, {String level = 'info'}) {
     final clean = CoreLogEntry.sanitize(message).trim();
-    if (clean.isEmpty) return;
-    final next = [
-      ...state,
+    if (clean.isEmpty || !mounted) return;
+    _ring.addLast(
       CoreLogEntry(timestamp: DateTime.now(), level: level, message: clean),
-    ];
-    state = next.length > _maxLogs ? next.sublist(next.length - _maxLogs) : next;
+    );
+    _trim();
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _emit();
   }
 
-  void clear() => state = const [];
+  void clear() {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _ring.clear();
+    if (mounted) {
+      state = const [];
+    }
+  }
+
+  Future<int> refresh({bool reloadFromDiskIfEmpty = true}) async {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _trim();
+    if (reloadFromDiskIfEmpty && _ring.isEmpty && _loadFromDisk != null) {
+      try {
+        final loaded = await _loadFromDisk(_maxEntries);
+        if (!mounted) return 0;
+        for (final entry in loaded) {
+          _ring.addLast(entry);
+        }
+        _trim();
+      } catch (_) {}
+    }
+    _emit();
+    return _ring.length;
+  }
 
   @override
   void dispose() {
+    _flushTimer?.cancel();
+    _flushTimer = null;
     _sub?.cancel();
+    _ring.clear();
     super.dispose();
   }
 }
 
 final logsProvider = StateNotifierProvider<LogsNotifier, List<CoreLogEntry>>((ref) {
-  return LogsNotifier(ref.watch(coreEngineProvider));
+  final engine = ref.watch(coreEngineProvider);
+  final initialSettings = ref.read(settingsProvider);
+  if (engine is WindowsCoreEngine) {
+    engine.setSaveLogsToFile(initialSettings.saveLogsToFile);
+  }
+  final notifier = LogsNotifier(
+    engine,
+    initialMaxEntries: initialSettings.maxLogEntries,
+    loadFromDisk: (maxLines) =>
+        LogFileService.readRecentEntries(maxLines: maxLines),
+  );
+  ref.listen<int>(
+    settingsProvider.select((s) => s.maxLogEntries),
+    (_, next) => notifier.setMaxEntries(next),
+  );
+  ref.listen<bool>(
+    settingsProvider.select((s) => s.saveLogsToFile),
+    (_, next) {
+      if (engine is WindowsCoreEngine) {
+        engine.setSaveLogsToFile(next);
+      }
+    },
+  );
+  return notifier;
 });
 
 // ---------------------------------------------------------------------------

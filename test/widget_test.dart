@@ -100,7 +100,7 @@ void main() {
     expect(find.text('通用'), findsOneWidget);
     expect(find.text('TUN 协议栈'), findsOneWidget);
 
-    await tester.drag(find.byType(ListView).last, const Offset(0, -1000));
+    await tester.drag(find.byType(ListView).last, const Offset(0, -1400));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('复制下载链接'), findsNothing);
@@ -115,10 +115,15 @@ void main() {
     await tester.tap(find.byIcon(Icons.close_rounded).last);
     await tester.pump(const Duration(milliseconds: 400));
 
-    // Verify Logs screen wraps logs in SelectionArea for copying
+    // Verify Logs screen wraps logs in SelectionArea and exposes save/refresh controls
     await tester.tap(find.text('日志'));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.byType(SelectionArea), findsWidgets);
+    expect(find.byTooltip('刷新日志'), findsOneWidget);
+    expect(find.byTooltip('保存日志'), findsOneWidget);
+    expect(find.text('自动保存'), findsOneWidget);
+    await tester.tap(find.byTooltip('刷新日志'));
+    await tester.pump(const Duration(milliseconds: 200));
 
     // Verify Home Diagnostics button opens native user-friendly DiagnosticsScreen
     await tester.tap(find.text('首页'));
