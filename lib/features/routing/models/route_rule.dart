@@ -198,10 +198,74 @@ class RouteRule {
       );
 }
 
+class RouteRuleGroup {
+  const RouteRuleGroup({
+    required this.id,
+    required this.name,
+    required this.rules,
+    this.routeFinal = 'proxy',
+    this.description,
+    this.isBuiltin = false,
+  });
+
+  final String id;
+  final String name;
+  final List<RouteRule> rules;
+  final String routeFinal; // 'proxy' | 'direct'
+  final String? description;
+  final bool isBuiltin;
+
+  RouteRuleGroup copyWith({
+    String? id,
+    String? name,
+    List<RouteRule>? rules,
+    String? routeFinal,
+    String? description,
+    bool clearDescription = false,
+    bool? isBuiltin,
+  }) {
+    return RouteRuleGroup(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      rules: rules ?? this.rules,
+      routeFinal: routeFinal ?? this.routeFinal,
+      description: clearDescription ? null : (description ?? this.description),
+      isBuiltin: isBuiltin ?? this.isBuiltin,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'rules': rules.map((e) => e.toJson()).toList(),
+        'routeFinal': routeFinal,
+        if (description != null) 'description': description,
+        'isBuiltin': isBuiltin,
+      };
+
+  factory RouteRuleGroup.fromJson(Map<String, dynamic> json) => RouteRuleGroup(
+        id: json['id'] as String? ??
+            'rgrp_${DateTime.now().microsecondsSinceEpoch}',
+        name: (json['name'] as String? ?? 'Route Group').trim(),
+        rules: (json['rules'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => RouteRule.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        routeFinal: (json['routeFinal'] as String?)?.trim() == 'direct'
+            ? 'direct'
+            : 'proxy',
+        description: json['description'] as String?,
+        isBuiltin: json['isBuiltin'] as bool? ?? false,
+      );
+}
+
 class RouteRulePresets {
   const RouteRulePresets._();
 
   static const String bypassLanId = 'preset_bypass_lan';
+  static const String bypassCnGroupId = 'route_group_bypass_cn';
+  static const String globalProxyGroupId = 'route_group_global_proxy';
+  static const String whitelistOverseasGroupId = 'route_group_overseas_whitelist';
 
   static List<RouteRule> defaultRules() => const [
         RouteRule(
@@ -211,6 +275,130 @@ class RouteRulePresets {
           matchType: RouteMatchType.ipIsPrivate,
           action: RouteRuleAction.direct,
           remark: 'Keep RFC1918 / local traffic direct',
+        ),
+      ];
+
+  /// Default "绕过大陆 (Bypass CN)" route group combining LAN bypass, common CN
+  /// domains (immediate effect even before remote .srs finishes downloading),
+  /// and official SagerNet geosite-cn / geoip-cn rule-sets.
+  static RouteRuleGroup defaultBypassCnGroup() => const RouteRuleGroup(
+        id: bypassCnGroupId,
+        name: '绕过大陆 (Bypass CN)',
+        routeFinal: 'proxy',
+        isBuiltin: true,
+        description: '局域网与中国大陆域名/IP直连，其余流量走代理',
+        rules: [
+          RouteRule(
+            id: bypassLanId,
+            name: 'Bypass LAN / Private IPs',
+            enabled: true,
+            matchType: RouteMatchType.ipIsPrivate,
+            action: RouteRuleAction.direct,
+            remark: '局域网与私有地址直连',
+          ),
+          RouteRule(
+            id: 'preset_cn_domains_direct',
+            name: '常用国内域名直连 (立即生效)',
+            enabled: true,
+            matchType: RouteMatchType.domainSuffix,
+            values: [
+              'cn',
+              'baidu.com',
+              'qq.com',
+              'taobao.com',
+              'jd.com',
+              'bilibili.com',
+              'aliyun.com',
+              '163.com',
+              'zhihu.com',
+              'weixin.qq.com',
+              'mi.com',
+              'douyin.com',
+            ],
+            action: RouteRuleAction.direct,
+            remark: '避免首次启动规则集尚未下载前国内站点绕远路',
+          ),
+          RouteRule(
+            id: 'preset_bypass_cn_geosite',
+            name: '规则集：中国大陆域名 (geosite-cn)',
+            enabled: true,
+            matchType: RouteMatchType.ruleSet,
+            ruleSetTags: ['geosite-cn'],
+            action: RouteRuleAction.direct,
+            remark: 'SagerNet 官方大陆域名规则集 (.srs)',
+          ),
+          RouteRule(
+            id: 'preset_bypass_cn_geoip',
+            name: '规则集：中国大陆 IP (geoip-cn)',
+            enabled: true,
+            matchType: RouteMatchType.ruleSet,
+            ruleSetTags: ['geoip-cn'],
+            action: RouteRuleAction.direct,
+            remark: 'SagerNet 官方大陆 IP 段规则集 (.srs)',
+          ),
+          RouteRule(
+            id: 'preset_bypass_cn_ads',
+            name: '规则集：广告域名拦截 (可选)',
+            enabled: false,
+            matchType: RouteMatchType.ruleSet,
+            ruleSetTags: ['geosite-category-ads-all'],
+            action: RouteRuleAction.reject,
+            remark: '按需开启广告域名拦截',
+          ),
+        ],
+      );
+
+  static List<RouteRuleGroup> defaultGroups() => [
+        defaultBypassCnGroup(),
+        RouteRuleGroup(
+          id: globalProxyGroupId,
+          name: '全局代理 (仅绕过局域网)',
+          routeFinal: 'proxy',
+          isBuiltin: true,
+          description: '仅私有/局域网 IP 直连，其余全部走代理',
+          rules: defaultRules(),
+        ),
+        const RouteRuleGroup(
+          id: whitelistOverseasGroupId,
+          name: '海外与 AI 白名单',
+          routeFinal: 'direct',
+          isBuiltin: true,
+          description: '默认直连，仅非大陆站点与 AI/开发服务走代理',
+          rules: [
+            RouteRule(
+              id: bypassLanId,
+              name: 'Bypass LAN / Private IPs',
+              enabled: true,
+              matchType: RouteMatchType.ipIsPrivate,
+              action: RouteRuleAction.direct,
+              remark: '局域网与私有地址直连',
+            ),
+            RouteRule(
+              id: 'preset_wl_ai_dev',
+              name: 'AI 与开发服务走代理',
+              enabled: true,
+              matchType: RouteMatchType.domainSuffix,
+              values: [
+                'openai.com',
+                'chatgpt.com',
+                'claude.ai',
+                'anthropic.com',
+                'gemini.google.com',
+                'github.com',
+                'googleapis.com',
+              ],
+              action: RouteRuleAction.proxy,
+            ),
+            RouteRule(
+              id: 'preset_wl_non_cn',
+              name: '规则集：非大陆域名 (geolocation-!cn)',
+              enabled: true,
+              matchType: RouteMatchType.ruleSet,
+              ruleSetTags: ['geosite-geolocation-!cn'],
+              action: RouteRuleAction.proxy,
+              remark: 'SagerNet 非大陆域名规则集 (.srs)',
+            ),
+          ],
         ),
       ];
 

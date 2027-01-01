@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
+import '../profile/widgets/node_editor_dialog.dart';
 import '../state/app_providers.dart';
 
 class ProxiesScreen extends ConsumerStatefulWidget {
@@ -205,6 +206,31 @@ class _ProxiesScreenState extends ConsumerState<ProxiesScreen> {
                                       size: 18,
                                       color: AppTheme.primaryEmerald,
                                     ),
+                                  IconButton(
+                                    tooltip: s.editNode,
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 26,
+                                      minHeight: 26,
+                                    ),
+                                    icon: const Icon(Icons.edit_outlined, size: 16),
+                                    onPressed: () async {
+                                      final updated = await showNodeEditorDialog(
+                                        context,
+                                        node: node,
+                                        isZh: s.isZh,
+                                      );
+                                      if (updated == null) return;
+                                      await ref
+                                          .read(profilesProvider.notifier)
+                                          .updateNodeInGroup(profile.id, updated);
+                                      if (ref.read(connectionProvider).isConnected) {
+                                        ref.read(configDirtyProvider.notifier).state =
+                                            true;
+                                      }
+                                    },
+                                  ),
                                   if (profile.nodes.length > 1)
                                     IconButton(
                                       visualDensity: VisualDensity.compact,

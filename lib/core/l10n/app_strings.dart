@@ -227,4 +227,38 @@ class AppStrings {
   String get autoDownloadInstall =>
       isZh ? '自动下载并安装' : 'Auto Download & Install';
   String get updateNow => isZh ? '立即更新' : 'Update Now';
+
+  // v2rayN-style tree subscription & node editor
+  String get editGroup => isZh ? '编辑分组' : 'Edit Group';
+  String get editNode => isZh ? '编辑节点' : 'Edit Node';
+  String get addManualNode => isZh ? '手动新建' : 'New Node';
+  String get duplicateNode => isZh ? '复制节点' : 'Duplicate';
+  String get moveToGroup => isZh ? '移动到组' : 'Move to Group';
+  String get expandAll => isZh ? '展开全部' : 'Expand All';
+  String get collapseAll => isZh ? '收起全部' : 'Collapse All';
+  String get refreshAllSubs => isZh ? '全部更新' : 'Update All';
+  String get sortNodesByName => isZh ? '按名称排序' : 'Sort by Name';
+  String get nodeUpdated => isZh ? '节点已更新' : 'Node updated';
+
+  // Route strategy groups
+  String get routeGroupsTitle => isZh ? '路由策略组' : 'Route Groups';
+  String get addRouteGroup => isZh ? '新建策略组' : 'New Group';
+  String get editRouteGroup => isZh ? '编辑策略组' : 'Edit Group';
+  String get duplicateRouteGroup => isZh ? '复制策略组' : 'Duplicate';
+  String get resetBypassCn => isZh ? '重置绕过大陆默认' : 'Reset Bypass CN';
+  String get activeRouteGroupLabel => isZh ? '路由组' : 'Route Group';
+
+  // In-app Diagnostics & Connect timeout prompt
+  String get runDiagnostics => isZh ? '立即诊断' : 'Run Diagnostics';
+  String get diagnosticsTitle => isZh ? '网络与连接诊断' : 'Network Diagnostics';
+  String get reRunDiagnostics => isZh ? '重新诊断' : 'Re-run';
+  String get openWebDebugger =>
+      isZh ? '打开 Web 诊断面板 (debug.exe)' : 'Open Web Dashboard (debug.exe)';
+  String get copyReportJson => isZh ? '复制报告 JSON' : 'Copy Report JSON';
+  String get connectingTestingLatency =>
+      isZh ? '正在连接并自动测试节点延迟...' : 'Connecting & testing node latency...';
+  String get connectFailedPromptTitle =>
+      isZh ? '连接失败 — 是否进行诊断？' : 'Connection Failed — Run Diagnostics?';
+  String get notNow => isZh ? '暂不需要' : 'Not Now';
+  String get viewLogs => isZh ? '查看日志' : 'View Logs';
 }

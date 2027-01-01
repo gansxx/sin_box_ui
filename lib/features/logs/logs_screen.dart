@@ -11,7 +11,8 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../config/services/singbox_config_generator.dart';
 import '../core/services/clash_api_client.dart';
-import '../settings/settings_screen.dart' show launchWindowsDebugger;
+import '../core/services/core_engine.dart';
+import '../diagnostics/diagnostics_dialog.dart';
 import '../state/app_providers.dart';
 
 class LogsScreen extends ConsumerStatefulWidget {
@@ -29,6 +30,7 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
 
   String _levelFilter = 'all';
   bool _paused = false;
+  List<CoreLogEntry>? _pausedSnapshot;
   Timer? _connPollTimer;
   List<ActiveConnection> _connections = const [];
 
@@ -96,12 +98,16 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
     final settings = ref.watch(settingsProvider);
     final s = AppStrings.of(settings.locale);
     final logs = ref.watch(logsProvider);
-    final profile = ref.watch(profilesProvider).activeProfile;
+    final displayLogs = (_paused && _pausedSnapshot != null)
+        ? _pausedSnapshot!
+        : logs;
+    final profilesState = ref.watch(profilesProvider);
+    final profile = profilesState.activeProfile;
     final cs = Theme.of(context).colorScheme;
     final fmt = DateFormat('HH:mm:ss');
 
     final query = _searchCtrl.text.trim().toLowerCase();
-    final filteredLogs = logs.where((entry) {
+    final filteredLogs = displayLogs.where((entry) {
       if (_levelFilter != 'all' && entry.level != _levelFilter) return false;
       if (query.isNotEmpty && !entry.message.toLowerCase().contains(query)) {
         return false;
@@ -112,6 +118,7 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
     final configText = profile != null
         ? SingBoxConfigGenerator.generateJson(
             profile: profile,
+            allProfiles: profilesState.profiles,
             settings: settings,
             isAndroid: Platform.isAndroid,
           )
@@ -121,15 +128,14 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
       appBar: AppBar(
         title: Text(s.logsTitle),
         actions: [
-          if (Platform.isWindows)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: FilledButton.tonalIcon(
-                onPressed: () => launchWindowsDebugger(context, s.isZh),
-                icon: const Icon(Icons.troubleshoot_rounded, size: 16),
-                label: Text(s.isZh ? '诊断工具' : 'Debug'),
-              ),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.tonalIcon(
+              onPressed: () => showDiagnosticsDialog(context, ref),
+              icon: const Icon(Icons.troubleshoot_rounded, size: 16),
+              label: Text(s.isZh ? '诊断工具' : 'Diagnostics'),
             ),
+          ),
         ],
         bottom: TabBar(
           controller: _tabController,
@@ -176,7 +182,15 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
                     IconButton(
                       tooltip: _paused ? s.resume : s.pause,
                       icon: Icon(_paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
-                      onPressed: () => setState(() => _paused = !_paused),
+                      onPressed: () => setState(() {
+                        if (_paused) {
+                          _paused = false;
+                          _pausedSnapshot = null;
+                        } else {
+                          _paused = true;
+                          _pausedSnapshot = List<CoreLogEntry>.from(logs);
+                        }
+                      }),
                     ),
                     IconButton(
                       tooltip: s.copy,

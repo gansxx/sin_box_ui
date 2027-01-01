@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -41,13 +42,18 @@ class WindowsTunHelper {
   static Future<void> relaunchAsAdmin() async {
     if (!Platform.isWindows) return;
     final exePath = Platform.resolvedExecutable;
-    final res = await Process.run('powershell', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-Command',
-      "Start-Process -FilePath '${_psEscape(exePath)}' -Verb RunAs",
-    ]);
+    final res = await Process.run(
+      'powershell',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        "Start-Process -FilePath '${_psEscape(exePath)}' -Verb RunAs",
+      ],
+      stdoutEncoding: const Utf8Codec(allowMalformed: true),
+      stderrEncoding: const Utf8Codec(allowMalformed: true),
+    );
     if (res.exitCode != 0) {
       final err = '${res.stderr}\n${res.stdout}'.trim();
       throw StateError(err.isEmpty ? 'UAC elevation cancelled or failed' : err);
@@ -76,6 +82,8 @@ class WindowsTunHelper {
     final errLogPath = '$logPath.err';
     final content = '''
 \$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(\$false)
+\$env:NO_COLOR = '1'
 \$singBox = '${_psEscape(singBoxBin)}'
 \$config = '${_psEscape(configPath)}'
 \$logFile = '${_psEscape(logPath)}'
@@ -86,8 +94,8 @@ class WindowsTunHelper {
 
 if (Test-Path \$stopFile) { Remove-Item -Force \$stopFile }
 if (Test-Path \$pidFile) { Remove-Item -Force \$pidFile }
-'' | Set-Content -LiteralPath \$logFile -Encoding UTF8
-'' | Set-Content -LiteralPath \$errLogFile -Encoding UTF8
+[System.IO.File]::WriteAllBytes(\$logFile, [byte[]]::new(0))
+[System.IO.File]::WriteAllBytes(\$errLogFile, [byte[]]::new(0))
 
 \$proc = Start-Process -FilePath \$singBox `
   -ArgumentList @('run', '-c', \$config) `

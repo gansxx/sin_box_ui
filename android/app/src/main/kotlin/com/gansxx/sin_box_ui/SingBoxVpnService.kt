@@ -101,7 +101,7 @@ class SingBoxVpnService : VpnService() {
                 val checkProc = ProcessBuilder(singBoxBin.absolutePath, "check", "-c", configFile.absolutePath)
                     .redirectErrorStream(true)
                     .start()
-                val checkOutput = checkProc.inputStream.bufferedReader().readText().trim()
+                val checkOutput = checkProc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
                 val checkCode = checkProc.waitFor()
                 if (checkCode != 0) {
                     throw IllegalStateException("sing-box check failed ($checkCode): $checkOutput")
@@ -115,7 +115,7 @@ class SingBoxVpnService : VpnService() {
 
                 logThread = Thread {
                     try {
-                        BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                        BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
                             var line: String?
                             while (reader.readLine().also { line = it } != null) {
                                 val text = line ?: continue

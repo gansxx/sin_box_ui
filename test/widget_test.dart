@@ -72,8 +72,9 @@ void main() {
 
     expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.text('SingBox UI'), findsWidgets);
-    // Quick Service Mode switcher (including TUN mode) is visible on Home
+    // Quick Service Mode switcher (including TUN mode) and Diagnostics button are visible on Home
     expect(find.text('TUN 模式'), findsOneWidget);
+    expect(find.byTooltip('立即诊断'), findsOneWidget);
 
     await tester.tap(find.text('订阅组'));
     await tester.pump(const Duration(milliseconds: 100));
@@ -85,6 +86,8 @@ void main() {
     expect(find.text('Route 路由'), findsOneWidget);
     expect(find.text('DNS 解析'), findsOneWidget);
     expect(find.text('Rule-Sets 规则集'), findsOneWidget);
+    expect(find.text('路由策略组'), findsOneWidget);
+    expect(find.text('绕过大陆 (Bypass CN)'), findsWidgets);
     expect(find.text('Bypass LAN / Private IPs'), findsOneWidget);
 
     await tester.tap(find.text('IP检测'));

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/config/app_build_info.dart';
 import 'core/l10n/app_strings.dart';
 import 'core/theme/app_theme.dart';
+import 'features/diagnostics/diagnostics_dialog.dart';
 import 'features/home/home_screen.dart';
 import 'features/ip_check/ip_check_screen.dart';
 import 'features/logs/logs_screen.dart';
@@ -102,8 +103,79 @@ class _MainShellState extends ConsumerState<_MainShell> {
     }
   }
 
+  bool _promptShowing = false;
+
+  void _showDiagnosticPrompt(String reason) {
+    if (!mounted || _promptShowing) return;
+    final locale = ref.read(settingsProvider).locale;
+    final s = AppStrings.of(locale);
+    _promptShowing = true;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(
+          Icons.warning_amber_rounded,
+          color: AppTheme.accentRed,
+          size: 32,
+        ),
+        title: Text(s.connectFailedPromptTitle),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Text(
+            '$reason\n\n'
+            '${s.isZh ? '是否立即调用诊断工具排查本地端口、DNS、节点可达性与系统代理状态？' : 'Would you like to run diagnostics to inspect local ports, DNS, proxy reachability, and system settings?'}',
+            style: const TextStyle(fontSize: 13),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(s.notNow),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _selectTab(5);
+            },
+            child: Text(s.viewLogs),
+          ),
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              unawaited(
+                showDiagnosticsDialog(
+                  context,
+                  ref,
+                  autoRun: true,
+                  triggerReason: reason,
+                ),
+              );
+            },
+            icon: const Icon(Icons.troubleshoot_rounded, size: 16),
+            label: Text(s.runDiagnostics),
+          ),
+        ],
+      ),
+    ).whenComplete(() => _promptShowing = false);
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      connectionProvider.select((c) => c.diagnosticPromptNonce),
+      (prev, next) {
+        if (next > (prev ?? 0)) {
+          final conn = ref.read(connectionProvider);
+          final reason = conn.diagnosticPromptReason ??
+              conn.errorMessage ??
+              'Connection latency test timed out.';
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _showDiagnosticPrompt(reason);
+          });
+        }
+      },
+    );
+
     final index = ref.watch(navIndexProvider);
     final locale = ref.watch(settingsProvider.select((s) => s.locale));
     final hasUpdate =

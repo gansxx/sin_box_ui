@@ -490,6 +490,35 @@ class RuleSetConfig {
 class RuleSetPresets {
   const RuleSetPresets._();
 
+  /// Default shared remote rule-sets required by the built-in route groups
+  /// (especially the default "绕过大陆 (Bypass CN)" group).
+  static List<RuleSetConfig> defaultRuleSets() => const [
+        RuleSetConfig(
+          tag: 'geosite-cn',
+          url:
+              'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
+          downloadDetour: 'proxy',
+        ),
+        RuleSetConfig(
+          tag: 'geoip-cn',
+          url:
+              'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs',
+          downloadDetour: 'proxy',
+        ),
+        RuleSetConfig(
+          tag: 'geosite-geolocation-!cn',
+          url:
+              'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-!cn.srs',
+          downloadDetour: 'proxy',
+        ),
+        RuleSetConfig(
+          tag: 'geosite-category-ads-all',
+          url:
+              'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs',
+          downloadDetour: 'proxy',
+        ),
+      ];
+
   static List<RuleSetConfig> catalog({required bool isZh}) => const [
         RuleSetConfig(
           tag: 'geosite-cn',

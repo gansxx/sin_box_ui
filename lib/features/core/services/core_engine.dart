@@ -29,8 +29,20 @@ class CoreLogEntry {
   final String level; // debug, info, warn, error
   final String message;
 
+  /// Strips UTF-8 BOM, ANSI CSI/OSC escape sequences, and stray control chars
+  /// so logs render cleanly across Windows/Android UIs without mojibake.
+  static String sanitize(String raw) {
+    var out = raw.replaceAll('\uFEFF', '');
+    out = out.replaceAll(RegExp(r'\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)'), '');
+    out = out.replaceAll(RegExp(r'\x1B\[[0-9;?]*[ -/]*[@-~]'), '');
+    out = out.replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '');
+    out = out.replaceAll('\r', '');
+    return out;
+  }
+
   static CoreLogEntry parse(String rawLine) {
-    final lower = rawLine.toLowerCase();
+    final clean = sanitize(rawLine).trim();
+    final lower = clean.toLowerCase();
     String level = 'info';
     if (lower.contains('error') || lower.contains('fatal') || lower.contains('panic')) {
       level = 'error';
@@ -42,7 +54,7 @@ class CoreLogEntry {
     return CoreLogEntry(
       timestamp: DateTime.now(),
       level: level,
-      message: rawLine.trim(),
+      message: clean,
     );
   }
 }
@@ -84,6 +96,8 @@ CoreEngine createPlatformCoreEngine() {
 }
 
 class WindowsCoreEngine implements CoreEngine {
+  static const Utf8Codec _utf8Lenient = Utf8Codec(allowMalformed: true);
+
   final _stateController = StreamController<CoreConnectionState>.broadcast();
   final _logController = StreamController<CoreLogEntry>.broadcast();
   final _statsController = StreamController<NativeStatsEvent>.broadcast();
@@ -96,6 +110,8 @@ class WindowsCoreEngine implements CoreEngine {
   String? _elevatedStopSignalPath;
   int _elevatedOutOffset = 0;
   int _elevatedErrOffset = 0;
+  final List<int> _elevatedOutPending = [];
+  final List<int> _elevatedErrPending = [];
   bool _elevatedRunning = false;
   bool _stopping = false;
 
@@ -146,9 +162,14 @@ class WindowsCoreEngine implements CoreEngine {
     final bin = await _resolveBinaryPath();
     final file = await _writeConfigFile(configJson);
     try {
-      final result = await Process.run(bin, ['check', '-c', file.path]);
+      final result = await Process.run(
+        bin,
+        ['check', '-c', file.path],
+        stdoutEncoding: _utf8Lenient,
+        stderrEncoding: _utf8Lenient,
+      );
       if (result.exitCode == 0) return null;
-      final err = '${result.stderr}\n${result.stdout}'.trim();
+      final err = CoreLogEntry.sanitize('${result.stderr}\n${result.stdout}').trim();
       return err.isEmpty ? 'sing-box check failed (exit ${result.exitCode})' : err;
     } catch (e) {
       return 'Failed to run $bin: $e';
@@ -159,9 +180,17 @@ class WindowsCoreEngine implements CoreEngine {
   Future<String> getCoreVersion() async {
     final bin = await _resolveBinaryPath();
     try {
-      final result = await Process.run(bin, ['version']);
+      final result = await Process.run(
+        bin,
+        ['version'],
+        stdoutEncoding: _utf8Lenient,
+        stderrEncoding: _utf8Lenient,
+      );
       if (result.exitCode == 0) {
-        final firstLine = result.stdout.toString().split(RegExp(r'\r?\n')).first.trim();
+        final firstLine = CoreLogEntry.sanitize(result.stdout.toString())
+            .split(RegExp(r'\r?\n'))
+            .first
+            .trim();
         return firstLine.isNotEmpty ? firstLine : 'sing-box';
       }
     } catch (_) {}
@@ -181,9 +210,16 @@ class WindowsCoreEngine implements CoreEngine {
     final configFile = await _writeConfigFile(configJson);
     _log('Using core binary: $bin');
 
-    final checkResult = await Process.run(bin, ['check', '-c', configFile.path]);
+    final checkResult = await Process.run(
+      bin,
+      ['check', '-c', configFile.path],
+      stdoutEncoding: _utf8Lenient,
+      stderrEncoding: _utf8Lenient,
+    );
     if (checkResult.exitCode != 0) {
-      final err = '${checkResult.stderr}\n${checkResult.stdout}'.trim();
+      final err = CoreLogEntry.sanitize(
+        '${checkResult.stderr}\n${checkResult.stdout}',
+      ).trim();
       _log('Config validation failed: $err', level: 'error');
       _stateController.add(CoreConnectionState.error);
       throw StateError(err.isEmpty ? 'Invalid sing-box configuration' : err);
@@ -224,15 +260,22 @@ class WindowsCoreEngine implements CoreEngine {
       _elevatedStopSignalPath = stopPath;
       _elevatedOutOffset = 0;
       _elevatedErrOffset = 0;
+      _elevatedOutPending.clear();
+      _elevatedErrPending.clear();
       _elevatedRunning = true;
 
-      final launchRes = await Process.run('powershell', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${scriptPath.replaceAll("'", "''")}')",
-      ]);
+      final launchRes = await Process.run(
+        'powershell',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${scriptPath.replaceAll("'", "''")}')",
+        ],
+        stdoutEncoding: _utf8Lenient,
+        stderrEncoding: _utf8Lenient,
+      );
       if (launchRes.exitCode != 0) {
         _elevatedRunning = false;
         _elevatedPidPath = null;
@@ -245,23 +288,29 @@ class WindowsCoreEngine implements CoreEngine {
 
       _startElevatedLogTail(logPath, '$logPath.err');
     } else {
-      final proc = await Process.start(bin, ['run', '-c', configFile.path]);
+      final proc = await Process.start(
+        bin,
+        ['run', '-c', configFile.path],
+        environment: const {'NO_COLOR': '1'},
+      );
       _process = proc;
 
       _stdoutSub = proc.stdout
-          .transform(utf8.decoder)
+          .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
           .listen((line) {
-        if (line.trim().isNotEmpty && !_logController.isClosed) {
-          _logController.add(CoreLogEntry.parse(line));
+        final clean = CoreLogEntry.sanitize(line).trim();
+        if (clean.isNotEmpty && !_logController.isClosed) {
+          _logController.add(CoreLogEntry.parse(clean));
         }
       });
       _stderrSub = proc.stderr
-          .transform(utf8.decoder)
+          .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
           .listen((line) {
-        if (line.trim().isNotEmpty && !_logController.isClosed) {
-          _logController.add(CoreLogEntry.parse(line));
+        final clean = CoreLogEntry.sanitize(line).trim();
+        if (clean.isNotEmpty && !_logController.isClosed) {
+          _logController.add(CoreLogEntry.parse(clean));
         }
       });
 
@@ -342,16 +391,31 @@ class WindowsCoreEngine implements CoreEngine {
       final raf = await file.open();
       try {
         await raf.setPosition(prev);
-        final bytes = await raf.read(len - prev);
+        var bytes = await raf.read(len - prev);
         if (isErr) {
           _elevatedErrOffset = len;
         } else {
           _elevatedOutOffset = len;
         }
-        final text = utf8.decode(bytes, allowMalformed: true);
+        // Strip leading UTF-8 BOM if present at byte 0
+        if (prev == 0 &&
+            bytes.length >= 3 &&
+            bytes[0] == 0xEF &&
+            bytes[1] == 0xBB &&
+            bytes[2] == 0xBF) {
+          bytes = bytes.sublist(3);
+        }
+        final pending = isErr ? _elevatedErrPending : _elevatedOutPending;
+        pending.addAll(bytes);
+        final lastNewline = pending.lastIndexOf(0x0A);
+        if (lastNewline < 0) return;
+        final completeSlice = pending.sublist(0, lastNewline + 1);
+        pending.removeRange(0, lastNewline + 1);
+        final text = utf8.decode(completeSlice, allowMalformed: true);
         for (final line in const LineSplitter().convert(text)) {
-          if (line.trim().isNotEmpty && !_logController.isClosed) {
-            _logController.add(CoreLogEntry.parse(line));
+          final clean = CoreLogEntry.sanitize(line).trim();
+          if (clean.isNotEmpty && !_logController.isClosed) {
+            _logController.add(CoreLogEntry.parse(clean));
           }
         }
       } finally {
@@ -383,6 +447,8 @@ class WindowsCoreEngine implements CoreEngine {
     _stderrSub = null;
     _elevatedTailTimer?.cancel();
     _elevatedTailTimer = null;
+    _elevatedOutPending.clear();
+    _elevatedErrPending.clear();
 
     if (proc != null) {
       proc.kill(ProcessSignal.sigterm);

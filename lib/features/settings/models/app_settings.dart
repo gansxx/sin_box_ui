@@ -93,6 +93,8 @@ class AppSettings {
     this.customDirectDomains = const [],
     this.customBlockDomains = const [],
     this.routeRules = const [],
+    this.routeRuleGroups = const [],
+    this.activeRouteGroupId = '',
     this.dnsServers = const [],
     this.dnsRules = const [],
     this.dnsFinal = 'dns_remote',
@@ -107,12 +109,20 @@ class AppSettings {
     this.analyticsEnabled = true,
   });
 
-  factory AppSettings.defaults() => AppSettings(
-        serviceMode: ServiceMode.defaultForPlatform(),
-        routeRules: RouteRulePresets.defaultRules(),
-        dnsServers: DnsServerConfig.defaults(),
-        dnsRules: DnsRulePresets.defaultRules(),
-      );
+  factory AppSettings.defaults() {
+    final groups = RouteRulePresets.defaultGroups();
+    final bypassCn = groups.first;
+    return AppSettings(
+      serviceMode: ServiceMode.defaultForPlatform(),
+      routeRules: bypassCn.rules,
+      routeRuleGroups: groups,
+      activeRouteGroupId: bypassCn.id,
+      ruleSets: RuleSetPresets.defaultRuleSets(),
+      dnsServers: DnsServerConfig.defaults(),
+      dnsRules: DnsRulePresets.defaultRules(),
+      routeFinal: bypassCn.routeFinal,
+    );
+  }
 
   final ServiceMode serviceMode;
   final RoutingMode routingMode;
@@ -133,6 +143,8 @@ class AppSettings {
   final List<String> customDirectDomains;
   final List<String> customBlockDomains;
   final List<RouteRule> routeRules;
+  final List<RouteRuleGroup> routeRuleGroups;
+  final String activeRouteGroupId;
   final List<DnsServerConfig> dnsServers;
   final List<DnsRule> dnsRules;
   final String dnsFinal;
@@ -145,6 +157,22 @@ class AppSettings {
   final bool autoDetectInterface;
   final bool autoConnect;
   final bool analyticsEnabled;
+
+  RouteRuleGroup? get activeRouteGroup {
+    if (routeRuleGroups.isEmpty) return null;
+    if (activeRouteGroupId.isNotEmpty) {
+      for (final g in routeRuleGroups) {
+        if (g.id == activeRouteGroupId) return g;
+      }
+    }
+    return routeRuleGroups.first;
+  }
+
+  List<RouteRule> get effectiveRouteRules =>
+      activeRouteGroup?.rules ?? routeRules;
+
+  String get effectiveRouteFinal =>
+      activeRouteGroup?.routeFinal ?? routeFinal;
 
   /// Effective DNS server list (falls back cleanly to `remoteDns`/`directDns`
   /// when constructed via const `AppSettings()` without explicit `dnsServers`).
@@ -175,6 +203,8 @@ class AppSettings {
     List<String>? customDirectDomains,
     List<String>? customBlockDomains,
     List<RouteRule>? routeRules,
+    List<RouteRuleGroup>? routeRuleGroups,
+    String? activeRouteGroupId,
     List<DnsServerConfig>? dnsServers,
     List<DnsRule>? dnsRules,
     String? dnsFinal,
@@ -208,6 +238,8 @@ class AppSettings {
       customDirectDomains: customDirectDomains ?? this.customDirectDomains,
       customBlockDomains: customBlockDomains ?? this.customBlockDomains,
       routeRules: routeRules ?? this.routeRules,
+      routeRuleGroups: routeRuleGroups ?? this.routeRuleGroups,
+      activeRouteGroupId: activeRouteGroupId ?? this.activeRouteGroupId,
       dnsServers: dnsServers ?? this.dnsServers,
       dnsRules: dnsRules ?? this.dnsRules,
       dnsFinal: dnsFinal ?? this.dnsFinal,
@@ -243,7 +275,9 @@ class AppSettings {
         'logLevel': logLevel,
         'customDirectDomains': customDirectDomains,
         'customBlockDomains': customBlockDomains,
-        'routeRules': routeRules.map((e) => e.toJson()).toList(),
+        'routeRules': effectiveRouteRules.map((e) => e.toJson()).toList(),
+        'routeRuleGroups': routeRuleGroups.map((e) => e.toJson()).toList(),
+        'activeRouteGroupId': activeRouteGroupId,
         'dnsServers': effectiveDnsServers.map((e) => e.toJson()).toList(),
         'dnsRules': dnsRules.map((e) => e.toJson()).toList(),
         'dnsFinal': dnsFinal,
@@ -251,7 +285,7 @@ class AppSettings {
         'dnsDisableCache': dnsDisableCache,
         'dnsReverseMapping': dnsReverseMapping,
         'ruleSets': ruleSets.map((e) => e.toJson()).toList(),
-        'routeFinal': routeFinal,
+        'routeFinal': effectiveRouteFinal,
         'defaultDomainResolver': defaultDomainResolver,
         'autoDetectInterface': autoDetectInterface,
         'autoConnect': autoConnect,
@@ -321,7 +355,56 @@ class AppSettings {
             .whereType<Map>()
             .map((e) => RuleSetConfig.fromJson(Map<String, dynamic>.from(e)))
             .toList()
-        : const <RuleSetConfig>[];
+        : <RuleSetConfig>[];
+
+    final parsedRouteFinal =
+        (json['routeFinal'] as String?)?.trim().isNotEmpty == true
+            ? (json['routeFinal'] as String).trim()
+            : 'proxy';
+
+    List<RouteRuleGroup> parsedGroups;
+    String activeGroupId;
+    if (json['routeRuleGroups'] is List &&
+        (json['routeRuleGroups'] as List).isNotEmpty) {
+      parsedGroups = (json['routeRuleGroups'] as List)
+          .whereType<Map>()
+          .map((e) => RouteRuleGroup.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      final requestedId = (json['activeRouteGroupId'] as String? ?? '').trim();
+      activeGroupId = parsedGroups.any((g) => g.id == requestedId)
+          ? requestedId
+          : (parsedGroups.isNotEmpty ? parsedGroups.first.id : '');
+    } else {
+      parsedGroups = RouteRulePresets.defaultGroups();
+      final hasCustomLegacy = parsedRules.any(
+        (r) => r.id != RouteRulePresets.bypassLanId,
+      );
+      if (hasCustomLegacy) {
+        final migrated = RouteRuleGroup(
+          id: 'custom_migrated',
+          name: '自定义迁移规则',
+          routeFinal: parsedRouteFinal,
+          description: '从旧版路由规则自动迁移',
+          rules: parsedRules,
+        );
+        parsedGroups = [...parsedGroups, migrated];
+        activeGroupId = migrated.id;
+      } else {
+        activeGroupId = RouteRulePresets.bypassCnGroupId;
+      }
+      // Ensure default rule-sets required by built-in Bypass CN & whitelist groups exist.
+      final existingTags = parsedRuleSets.map((e) => e.tag).toSet();
+      for (final defRs in RuleSetPresets.defaultRuleSets()) {
+        if (!existingTags.contains(defRs.tag)) {
+          parsedRuleSets.add(defRs);
+          existingTags.add(defRs.tag);
+        }
+      }
+    }
+
+    final activeGrp = parsedGroups
+        .where((g) => g.id == activeGroupId)
+        .firstOrNull;
 
     final dnsStrategy = json['dnsStrategy'] is String
         ? DnsStrategy.fromString(json['dnsStrategy'] as String)
@@ -348,7 +431,9 @@ class AppSettings {
       logLevel: json['logLevel'] as String? ?? 'info',
       customDirectDomains: directDomains,
       customBlockDomains: blockDomains,
-      routeRules: parsedRules,
+      routeRules: activeGrp?.rules ?? parsedRules,
+      routeRuleGroups: parsedGroups,
+      activeRouteGroupId: activeGroupId,
       dnsServers: parsedDnsServers.isNotEmpty
           ? parsedDnsServers
           : DnsServerConfig.defaults(
@@ -363,9 +448,7 @@ class AppSettings {
       dnsDisableCache: json['dnsDisableCache'] as bool? ?? false,
       dnsReverseMapping: json['dnsReverseMapping'] as bool? ?? true,
       ruleSets: parsedRuleSets,
-      routeFinal: (json['routeFinal'] as String?)?.trim().isNotEmpty == true
-          ? (json['routeFinal'] as String).trim()
-          : 'proxy',
+      routeFinal: activeGrp?.routeFinal ?? parsedRouteFinal,
       defaultDomainResolver:
           (json['defaultDomainResolver'] as String?)?.trim().isNotEmpty == true
               ? (json['defaultDomainResolver'] as String).trim()

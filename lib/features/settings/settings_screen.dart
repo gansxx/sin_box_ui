@@ -9,6 +9,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../analytics/widgets/survey_widget.dart';
 import '../core/services/windows_tun_helper.dart';
+import '../diagnostics/diagnostics_dialog.dart';
 import '../state/app_providers.dart';
 import 'models/app_settings.dart';
 
@@ -339,22 +340,24 @@ class SettingsScreen extends ConsumerWidget {
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => showSurveyFeedbackDialog(context, ref),
                 ),
-                if (Platform.isWindows) ...[
-                  const Divider(height: 1),
-                  ListTile(
-                    leading: const Icon(Icons.troubleshoot_rounded,
-                        color: AppTheme.primaryIndigo),
-                    title: Text(s.launchDebugger),
-                    subtitle: Text(
-                      s.isZh
-                          ? '打开独立诊断工具与手动测试 Dashboard'
-                          : 'Open standalone VPN diagnostic & test dashboard',
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-                    onTap: () => launchWindowsDebugger(context, s.isZh),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.troubleshoot_rounded,
+                      color: AppTheme.primaryIndigo),
+                  title: Text(s.diagnosticsTitle),
+                  subtitle: Text(
+                    Platform.isWindows
+                        ? (s.isZh
+                            ? 'UI 内运行 debug.exe 诊断报告，也可一键打开 Web 面板'
+                            : 'Run debug.exe diagnostics inside UI or open Web dashboard')
+                        : (s.isZh
+                            ? '检测本地端口、DNS、代理连通性与配置有效性'
+                            : 'Check local ports, DNS, proxy reachability & config'),
+                    style: const TextStyle(fontSize: 11),
                   ),
-                ],
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => showDiagnosticsDialog(context, ref),
+                ),
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.subject_rounded),

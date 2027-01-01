@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../analytics/widgets/survey_widget.dart';
 import '../core/services/core_engine.dart';
+import '../diagnostics/diagnostics_dialog.dart';
 import '../settings/models/app_settings.dart';
 import '../state/app_providers.dart';
 
@@ -108,6 +109,62 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  Future<void> _showRouteGroupPicker(BuildContext context, AppStrings s) async {
+    final settings = ref.read(settingsProvider);
+    final groups = settings.routeRuleGroups;
+    if (groups.isEmpty) return;
+    final activeId = settings.activeRouteGroup?.id;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        shrinkWrap: true,
+        itemCount: groups.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 6),
+        itemBuilder: (ctx, i) {
+          final g = groups[i];
+          final selected = g.id == activeId;
+          return ListTile(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            leading: Icon(
+              selected
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              color: selected ? AppTheme.primaryEmerald : null,
+            ),
+            title: Text(
+              g.name,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+            ),
+            subtitle: Text(
+              g.description ?? '${g.rules.length} rules · final=${g.routeFinal}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11),
+            ),
+            trailing: Chip(
+              label: Text(
+                g.routeFinal.toUpperCase(),
+                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
+            onTap: () async {
+              Navigator.pop(ctx);
+              await ref.read(settingsProvider.notifier).selectRouteGroup(g.id);
+              if (ref.read(connectionProvider).isConnected) {
+                ref.read(configDirtyProvider.notifier).state = true;
+              }
+            },
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
@@ -144,6 +201,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       appBar: AppBar(
         title: const Text('SingBox UI'),
         actions: [
+          IconButton(
+            tooltip: s.runDiagnostics,
+            icon: const Icon(Icons.troubleshoot_rounded),
+            onPressed: () => showDiagnosticsDialog(context, ref),
+          ),
           IconButton(
             tooltip: s.isZh ? '反馈 / Survey' : 'Feedback / Survey',
             icon: const Icon(Icons.feedback_outlined),
@@ -512,18 +574,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                             color: ringColor,
                           ),
                         ),
+                        if (isConnecting &&
+                            conn.connectivityStatus ==
+                                ConnectivityStatus.checking) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            s.connectingTestingLatency,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.accentAmber,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                         if (isConnected) ...[
                           const SizedBox(height: 8),
                           InkWell(
                             borderRadius: BorderRadius.circular(20),
-                            onTap: conn.connectivityStatus ==
-                                    ConnectivityStatus.unreachable
-                                ? () => ref
-                                    .read(navIndexProvider.notifier)
-                                    .state = 5
-                                : () => ref
-                                    .read(connectionProvider.notifier)
-                                    .testActiveDelay(),
+                                  onTap: conn.connectivityStatus ==
+                                          ConnectivityStatus.unreachable
+                                      ? () => showDiagnosticsDialog(
+                                            context,
+                                            ref,
+                                            triggerReason:
+                                                conn.connectivityMessage,
+                                          )
+                                      : () => ref
+                                          .read(connectionProvider.notifier)
+                                          .testActiveDelay(),
                             child: Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 12,
@@ -595,22 +673,56 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 14,
-                              vertical: 8,
+                              vertical: 10,
                             ),
                             decoration: BoxDecoration(
                               color: AppTheme.accentRed.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(12),
                               border: Border.all(
                                 color: AppTheme.accentRed.withValues(alpha: 0.35),
                               ),
                             ),
-                            child: Text(
-                              conn.errorMessage!,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppTheme.accentRed,
-                              ),
+                            child: Column(
+                              children: [
+                                Text(
+                                  conn.errorMessage!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppTheme.accentRed,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  children: [
+                                    FilledButton.tonalIcon(
+                                      style: FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      onPressed: () => showDiagnosticsDialog(
+                                        context,
+                                        ref,
+                                        triggerReason: conn.errorMessage,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.troubleshoot_rounded,
+                                        size: 16,
+                                      ),
+                                      label: Text(s.runDiagnostics),
+                                    ),
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      onPressed: () => ref
+                                          .read(navIndexProvider.notifier)
+                                          .state = 5,
+                                      child: Text(s.viewLogs),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -678,6 +790,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                 .switchServiceMode(sel.first);
                           },
                         ),
+                        if (settings.activeRouteGroup != null)
+                          ActionChip(
+                            avatar: const Icon(Icons.alt_route_rounded, size: 16),
+                            label: Text(
+                              '${s.activeRouteGroupLabel}: ${settings.activeRouteGroup!.name}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            onPressed: () => _showRouteGroupPicker(context, s),
+                          ),
                       ],
                     ),
                   ),

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
+import '../settings/models/app_settings.dart';
 import '../state/app_providers.dart';
 import 'models/dns_config.dart';
 import 'models/route_rule.dart';
@@ -56,6 +57,676 @@ class _RouteRulesScreenState extends ConsumerState<RouteRulesScreen>
       DnsRuleAction.reject => AppTheme.accentRed,
       DnsRuleAction.predefined => AppTheme.accentAmber,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Route Strategy Group Dialogs
+  // ---------------------------------------------------------------------------
+  Future<void> _showRouteGroupDialog(
+    AppStrings s, {
+    RouteRuleGroup? existing,
+  }) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final descCtrl = TextEditingController(text: existing?.description ?? '');
+    var routeFinal = existing?.routeFinal ?? 'proxy';
+    String? error;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: Text(existing == null ? s.addRouteGroup : s.editRouteGroup),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: s.isZh ? '策略组名称' : 'Group Name',
+                    hintText: s.isZh ? '例如：办公分流 / 绕过大陆' : 'e.g. Office / Bypass CN',
+                    errorText: error,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: descCtrl,
+                  decoration: InputDecoration(
+                    labelText: s.isZh ? '描述（可选）' : 'Description (optional)',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: const ['proxy', 'direct'].contains(routeFinal)
+                      ? routeFinal
+                      : 'proxy',
+                  decoration: InputDecoration(labelText: s.routeFinal),
+                  items: const [
+                    DropdownMenuItem(value: 'proxy', child: Text('proxy')),
+                    DropdownMenuItem(value: 'direct', child: Text('direct')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDlgState(() => routeFinal = v);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final name = nameCtrl.text.trim();
+                if (name.isEmpty) {
+                  setDlgState(() => error = s.isZh ? '请输入名称' : 'Name is required');
+                  return;
+                }
+                final notifier = ref.read(settingsProvider.notifier);
+                if (existing == null) {
+                  await notifier.addRouteGroup(
+                    RouteRuleGroup(
+                      id: 'rgrp_${DateTime.now().microsecondsSinceEpoch}',
+                      name: name,
+                      description: descCtrl.text.trim().isEmpty
+                          ? null
+                          : descCtrl.text.trim(),
+                      routeFinal: routeFinal,
+                      rules: RouteRulePresets.defaultRules(),
+                    ),
+                    select: true,
+                  );
+                } else {
+                  await notifier.updateRouteGroupMeta(
+                    existing.id,
+                    name: name,
+                    description: descCtrl.text.trim(),
+                    routeFinal: routeFinal,
+                  );
+                }
+                _markDirtyIfConnected();
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: Text(s.save),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    descCtrl.dispose();
+  }
+
+  Widget _buildRouteGroupMenu(
+    BuildContext context,
+    RouteRuleGroup g,
+    AppStrings s,
+    int totalGroups,
+  ) {
+    final notifier = ref.read(settingsProvider.notifier);
+    return PopupMenuButton<String>(
+      iconSize: 18,
+      padding: EdgeInsets.zero,
+      tooltip: s.editRouteGroup,
+      onSelected: (action) async {
+        switch (action) {
+          case 'edit':
+            await _showRouteGroupDialog(s, existing: g);
+          case 'duplicate':
+            await notifier.duplicateRouteGroup(g.id);
+            _markDirtyIfConnected();
+          case 'reset_bypass_cn':
+            await notifier.resetBypassCnGroup();
+            _markDirtyIfConnected();
+          case 'delete':
+            await notifier.deleteRouteGroup(g.id);
+            _markDirtyIfConnected();
+        }
+      },
+      itemBuilder: (ctx) => [
+        PopupMenuItem(
+          value: 'edit',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.edit_outlined, size: 18),
+            title: Text(s.editRouteGroup),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'duplicate',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.copy_rounded, size: 18),
+            title: Text(s.duplicateRouteGroup),
+          ),
+        ),
+        if (g.id == RouteRulePresets.bypassCnGroupId)
+          PopupMenuItem(
+            value: 'reset_bypass_cn',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.restore_rounded, size: 18),
+              title: Text(s.resetBypassCn),
+            ),
+          ),
+        if (totalGroups > 1)
+          PopupMenuItem(
+            value: 'delete',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(
+                Icons.delete_outline_rounded,
+                size: 18,
+                color: AppTheme.accentRed,
+              ),
+              title: Text(
+                s.delete,
+                style: const TextStyle(color: AppTheme.accentRed),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildRouteRulesTab({
+    required BuildContext context,
+    required AppSettings settings,
+    required AppStrings s,
+    required ColorScheme cs,
+    required String Function(RouteRule) routeActionLabel,
+  }) {
+    final notifier = ref.read(settingsProvider.notifier);
+    final groups = settings.routeRuleGroups;
+    final activeGroup = settings.activeRouteGroup;
+    final activeRules = settings.effectiveRouteRules;
+    final activeFinal = settings.effectiveRouteFinal;
+    final dnsServers = settings.effectiveDnsServers;
+
+    final rulesPane = Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (activeGroup != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.folder_special_rounded,
+                            size: 18,
+                            color: AppTheme.primaryEmerald,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  activeGroup.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                if (activeGroup.description != null &&
+                                    activeGroup.description!.isNotEmpty)
+                                  Text(
+                                    activeGroup.description!,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          _buildRouteGroupMenu(
+                            context,
+                            activeGroup,
+                            s,
+                            groups.length,
+                          ),
+                        ],
+                      ),
+                    ),
+                  Wrap(
+                    spacing: 14,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${s.routeFinal}: ',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          DropdownButton<String>(
+                            value: const ['proxy', 'direct'].contains(activeFinal)
+                                ? activeFinal
+                                : 'proxy',
+                            isDense: true,
+                            underline: const SizedBox.shrink(),
+                            items: const [
+                              DropdownMenuItem(value: 'proxy', child: Text('proxy')),
+                              DropdownMenuItem(value: 'direct', child: Text('direct')),
+                            ],
+                            onChanged: (v) async {
+                              if (v == null) return;
+                              if (activeGroup != null) {
+                                await notifier.updateRouteGroupMeta(
+                                  activeGroup.id,
+                                  name: activeGroup.name,
+                                  routeFinal: v,
+                                );
+                              } else {
+                                await notifier.update(
+                                  settings.copyWith(routeFinal: v),
+                                );
+                              }
+                              _markDirtyIfConnected();
+                            },
+                          ),
+                        ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${s.defaultDomainResolver}: ',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          DropdownButton<String>(
+                            value: dnsServers.any(
+                              (srv) => srv.tag == settings.defaultDomainResolver,
+                            )
+                                ? settings.defaultDomainResolver
+                                : dnsServers.first.tag,
+                            isDense: true,
+                            underline: const SizedBox.shrink(),
+                            items: dnsServers
+                                .map((srv) => DropdownMenuItem(
+                                      value: srv.tag,
+                                      child: Text(
+                                        srv.tag,
+                                        style: const TextStyle(
+                                          fontFamily: AppTheme.monoFont,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ))
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) {
+                                notifier.update(
+                                  settings.copyWith(defaultDomainResolver: v),
+                                );
+                                _markDirtyIfConnected();
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                      if (!Platform.isAndroid)
+                        FilterChip(
+                          label: Text(
+                            s.autoDetectInterface,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          selected: settings.autoDetectInterface,
+                          onSelected: (v) {
+                            notifier.update(
+                              settings.copyWith(autoDetectInterface: v),
+                            );
+                            _markDirtyIfConnected();
+                          },
+                        ),
+                      TextButton.icon(
+                        onPressed: () => _showRoutePresetsSheet(s),
+                        icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                        label: Text(s.presets),
+                      ),
+                      FilledButton.icon(
+                        onPressed: () => _showRouteRuleDialog(s),
+                        icon: const Icon(Icons.add_rounded, size: 16),
+                        label: Text(s.addRule),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              s.reorderHint,
+              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+            ),
+          ),
+        ),
+        Expanded(
+          child: activeRules.isEmpty
+              ? Center(
+                  child: Text(
+                    s.emptyRules,
+                    style: TextStyle(color: cs.onSurfaceVariant),
+                  ),
+                )
+              : ReorderableListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+                  buildDefaultDragHandles: false,
+                  itemCount: activeRules.length,
+                  onReorder: (oldIdx, newIdx) async {
+                    await notifier.reorderRouteRules(oldIdx, newIdx);
+                    _markDirtyIfConnected();
+                  },
+                  itemBuilder: (context, idx) {
+                    final rule = activeRules[idx];
+                    final color = _routeActionColor(rule.action);
+                    return Card(
+                      key: ValueKey(rule.id),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            ReorderableDragStartListener(
+                              index: idx,
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: Icon(
+                                  Icons.drag_indicator_rounded,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            Switch(
+                              value: rule.enabled,
+                              onChanged: (v) async {
+                                await notifier.toggleRouteRule(rule.id, v);
+                                _markDirtyIfConnected();
+                              },
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Opacity(
+                                opacity: rule.enabled ? 1 : 0.45,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      rule.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${rule.matchType.label(isZh: s.isZh)} · ${rule.summary()}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontFamily: AppTheme.monoFont,
+                                        color: cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: color.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                routeActionLabel(rule),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: color,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.edit_outlined, size: 18),
+                              onPressed: () =>
+                                  _showRouteRuleDialog(s, existing: rule),
+                            ),
+                            IconButton(
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 18,
+                                color: AppTheme.accentRed,
+                              ),
+                              onPressed: () async {
+                                await notifier.deleteRouteRule(rule.id);
+                                _markDirtyIfConnected();
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+
+    if (groups.isEmpty) return rulesPane;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 760) {
+          return Row(
+            children: [
+              Container(
+                width: 256,
+                decoration: BoxDecoration(
+                  color: cs.surface,
+                  border: Border(
+                    right: BorderSide(
+                      color: cs.outlineVariant.withValues(alpha: 0.4),
+                    ),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 8, 6),
+                      child: Row(
+                        children: [
+                          Text(
+                            s.routeGroupsTitle,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: s.addRouteGroup,
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.create_new_folder_outlined,
+                                size: 18),
+                            onPressed: () => _showRouteGroupDialog(s),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: ListView.builder(
+                        padding: const EdgeInsets.all(8),
+                        itemCount: groups.length,
+                        itemBuilder: (ctx, i) {
+                          final g = groups[i];
+                          final selected = g.id == activeGroup?.id;
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? AppTheme.primaryEmerald
+                                      .withValues(alpha: 0.14)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: selected
+                                    ? AppTheme.primaryEmerald
+                                    : cs.outlineVariant.withValues(alpha: 0.35),
+                                width: selected ? 1.4 : 1,
+                              ),
+                            ),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () async {
+                                await notifier.selectRouteGroup(g.id);
+                                _markDirtyIfConnected();
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      selected
+                                          ? Icons.check_circle_rounded
+                                          : Icons.folder_outlined,
+                                      size: 18,
+                                      color: selected
+                                          ? AppTheme.primaryEmerald
+                                          : cs.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            g.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          Text(
+                                            '${g.rules.length} ${s.isZh ? "条规则" : "rules"} · ${g.routeFinal}',
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontFamily: AppTheme.monoFont,
+                                              color: cs.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    _buildRouteGroupMenu(
+                                      context,
+                                      g,
+                                      s,
+                                      groups.length,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          await notifier.resetBypassCnGroup();
+                          _markDirtyIfConnected();
+                        },
+                        icon: const Icon(Icons.restore_rounded, size: 16),
+                        label: Text(
+                          s.resetBypassCn,
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(child: rulesPane),
+            ],
+          );
+        }
+
+        // Compact layout: horizontal scrollable route group chips
+        return Column(
+          children: [
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+              child: Row(
+                children: [
+                  for (final g in groups) ...[
+                    ChoiceChip(
+                      selected: g.id == activeGroup?.id,
+                      label: Text('${g.name} (${g.rules.length})'),
+                      onSelected: (_) async {
+                        await notifier.selectRouteGroup(g.id);
+                        _markDirtyIfConnected();
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  ActionChip(
+                    avatar: const Icon(Icons.add_rounded, size: 16),
+                    label: Text(s.addRouteGroup),
+                    onPressed: () => _showRouteGroupDialog(s),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(child: rulesPane),
+          ],
+        );
+      },
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1238,249 +1909,14 @@ class _RouteRulesScreenState extends ConsumerState<RouteRulesScreen>
               controller: _tabController,
               children: [
                 // =============================================================
-                // TAB 1: ROUTE RULES (sing-box route.*)
+                // TAB 1: ROUTE STRATEGY GROUPS & RULES (sing-box route.*)
                 // =============================================================
-                Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-                      child: Card(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 10),
-                          child: Wrap(
-                            spacing: 16,
-                            runSpacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text('${s.routeFinal}: ',
-                                      style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600)),
-                                  DropdownButton<String>(
-                                    value: const ['proxy', 'direct']
-                                            .contains(settings.routeFinal)
-                                        ? settings.routeFinal
-                                        : 'proxy',
-                                    isDense: true,
-                                    underline: const SizedBox.shrink(),
-                                    items: const [
-                                      DropdownMenuItem(
-                                          value: 'proxy', child: Text('proxy')),
-                                      DropdownMenuItem(
-                                          value: 'direct',
-                                          child: Text('direct')),
-                                    ],
-                                    onChanged: (v) {
-                                      if (v != null) {
-                                        notifier.update(
-                                            settings.copyWith(routeFinal: v));
-                                        _markDirtyIfConnected();
-                                      }
-                                    },
-                                  ),
-                                ],
-                              ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text('${s.defaultDomainResolver}: ',
-                                      style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600)),
-                                  DropdownButton<String>(
-                                    value: dnsServers.any((srv) =>
-                                            srv.tag ==
-                                            settings.defaultDomainResolver)
-                                        ? settings.defaultDomainResolver
-                                        : dnsServers.first.tag,
-                                    isDense: true,
-                                    underline: const SizedBox.shrink(),
-                                    items: dnsServers
-                                        .map((srv) => DropdownMenuItem(
-                                              value: srv.tag,
-                                              child: Text(srv.tag,
-                                                  style: const TextStyle(
-                                                      fontFamily:
-                                                          AppTheme.monoFont,
-                                                      fontSize: 12)),
-                                            ))
-                                        .toList(),
-                                    onChanged: (v) {
-                                      if (v != null) {
-                                        notifier.update(settings.copyWith(
-                                            defaultDomainResolver: v));
-                                        _markDirtyIfConnected();
-                                      }
-                                    },
-                                  ),
-                                ],
-                              ),
-                              if (!Platform.isAndroid)
-                                FilterChip(
-                                  label: Text(s.autoDetectInterface,
-                                      style: const TextStyle(fontSize: 11)),
-                                  selected: settings.autoDetectInterface,
-                                  onSelected: (v) {
-                                    notifier.update(settings.copyWith(
-                                        autoDetectInterface: v));
-                                    _markDirtyIfConnected();
-                                  },
-                                ),
-                              TextButton.icon(
-                                onPressed: () => _showRoutePresetsSheet(s),
-                                icon: const Icon(Icons.auto_fix_high_rounded,
-                                    size: 16),
-                                label: Text(s.presets),
-                              ),
-                              FilledButton.icon(
-                                onPressed: () => _showRouteRuleDialog(s),
-                                icon: const Icon(Icons.add_rounded, size: 16),
-                                label: Text(s.addRule),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          s.reorderHint,
-                          style: TextStyle(
-                              fontSize: 11, color: cs.onSurfaceVariant),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: settings.routeRules.isEmpty
-                          ? Center(
-                              child: Text(s.emptyRules,
-                                  style: TextStyle(color: cs.onSurfaceVariant)),
-                            )
-                          : ReorderableListView.builder(
-                              padding:
-                                  const EdgeInsets.fromLTRB(16, 2, 16, 24),
-                              buildDefaultDragHandles: false,
-                              itemCount: settings.routeRules.length,
-                              onReorder: (oldIdx, newIdx) async {
-                                await notifier.reorderRouteRules(
-                                    oldIdx, newIdx);
-                                _markDirtyIfConnected();
-                              },
-                              itemBuilder: (context, idx) {
-                                final rule = settings.routeRules[idx];
-                                final color = _routeActionColor(rule.action);
-                                return Card(
-                                  key: ValueKey(rule.id),
-                                  margin: const EdgeInsets.only(bottom: 8),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 8),
-                                    child: Row(
-                                      children: [
-                                        ReorderableDragStartListener(
-                                          index: idx,
-                                          child: Padding(
-                                            padding:
-                                                const EdgeInsets.only(right: 6),
-                                            child: Icon(
-                                                Icons.drag_indicator_rounded,
-                                                color: cs.onSurfaceVariant),
-                                          ),
-                                        ),
-                                        Switch(
-                                          value: rule.enabled,
-                                          onChanged: (v) async {
-                                            await notifier.toggleRouteRule(
-                                                rule.id, v);
-                                            _markDirtyIfConnected();
-                                          },
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Opacity(
-                                            opacity: rule.enabled ? 1 : 0.45,
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  rule.name,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                      fontSize: 13),
-                                                ),
-                                                Text(
-                                                  '${rule.matchType.label(isZh: s.isZh)} · ${rule.summary()}',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 11,
-                                                    fontFamily:
-                                                        AppTheme.monoFont,
-                                                    color: cs.onSurfaceVariant,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 8, vertical: 4),
-                                          decoration: BoxDecoration(
-                                            color:
-                                                color.withValues(alpha: 0.14),
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                          ),
-                                          child: Text(
-                                            routeActionLabel(rule),
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w700,
-                                              color: color,
-                                            ),
-                                          ),
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(Icons.edit_outlined,
-                                              size: 18),
-                                          onPressed: () => _showRouteRuleDialog(
-                                              s,
-                                              existing: rule),
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(
-                                              Icons.delete_outline_rounded,
-                                              size: 18,
-                                              color: AppTheme.accentRed),
-                                          onPressed: () async {
-                                            await notifier
-                                                .deleteRouteRule(rule.id);
-                                            _markDirtyIfConnected();
-                                          },
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                    ),
-                  ],
+                _buildRouteRulesTab(
+                  context: context,
+                  settings: settings,
+                  s: s,
+                  cs: cs,
+                  routeActionLabel: routeActionLabel,
                 ),
 
                 // =============================================================

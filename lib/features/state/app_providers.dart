@@ -80,36 +80,180 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     } catch (_) {}
   }
 
+  Future<void> _mutateActiveRouteGroup(
+    List<RouteRule> Function(List<RouteRule> current) transform,
+  ) async {
+    if (state.routeRuleGroups.isEmpty) {
+      final nextRules = transform(state.routeRules);
+      await update(state.copyWith(routeRules: nextRules));
+      return;
+    }
+    final activeId =
+        state.activeRouteGroup?.id ?? state.routeRuleGroups.first.id;
+    RouteRuleGroup? updatedActive;
+    final nextGroups = state.routeRuleGroups.map((g) {
+      if (g.id != activeId) return g;
+      final nextRules = transform(g.rules);
+      updatedActive = g.copyWith(rules: nextRules);
+      return updatedActive!;
+    }).toList();
+    await update(state.copyWith(
+      routeRuleGroups: nextGroups,
+      activeRouteGroupId: activeId,
+      routeRules: updatedActive?.rules ?? state.routeRules,
+      routeFinal: updatedActive?.routeFinal ?? state.routeFinal,
+    ));
+  }
+
+  Future<void> selectRouteGroup(String groupId) async {
+    final target =
+        state.routeRuleGroups.where((g) => g.id == groupId).firstOrNull;
+    if (target == null) return;
+    await update(state.copyWith(
+      activeRouteGroupId: target.id,
+      routeRules: target.rules,
+      routeFinal: target.routeFinal,
+    ));
+  }
+
+  Future<void> addRouteGroup(RouteRuleGroup group, {bool select = true}) async {
+    final nextGroups = [...state.routeRuleGroups, group];
+    await update(state.copyWith(
+      routeRuleGroups: nextGroups,
+      activeRouteGroupId: select ? group.id : state.activeRouteGroupId,
+      routeRules: select ? group.rules : state.routeRules,
+      routeFinal: select ? group.routeFinal : state.routeFinal,
+    ));
+  }
+
+  Future<void> updateRouteGroupMeta(
+    String groupId, {
+    required String name,
+    String? description,
+    String? routeFinal,
+  }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) return;
+    RouteRuleGroup? updatedTarget;
+    final nextGroups = state.routeRuleGroups.map((g) {
+      if (g.id != groupId) return g;
+      updatedTarget = g.copyWith(
+        name: trimmedName,
+        description: description?.trim().isEmpty == true
+            ? null
+            : (description?.trim() ?? g.description),
+        clearDescription: description != null && description.trim().isEmpty,
+        routeFinal: routeFinal ?? g.routeFinal,
+      );
+      return updatedTarget!;
+    }).toList();
+    if (updatedTarget == null) return;
+    final isActive = (state.activeRouteGroup?.id ?? '') == groupId;
+    await update(state.copyWith(
+      routeRuleGroups: nextGroups,
+      routeFinal: isActive ? updatedTarget!.routeFinal : state.routeFinal,
+    ));
+  }
+
+  Future<void> duplicateRouteGroup(String groupId) async {
+    final source =
+        state.routeRuleGroups.where((g) => g.id == groupId).firstOrNull;
+    if (source == null) return;
+    final now = DateTime.now().microsecondsSinceEpoch;
+    final copy = RouteRuleGroup(
+      id: 'rgrp_$now',
+      name: '${source.name} (副本)',
+      routeFinal: source.routeFinal,
+      description: source.description,
+      isBuiltin: false,
+      rules: source.rules
+          .asMap()
+          .entries
+          .map((e) => e.value.copyWith(id: 'rule_${now}_${e.key}'))
+          .toList(),
+    );
+    await addRouteGroup(copy, select: true);
+  }
+
+  Future<void> deleteRouteGroup(String groupId) async {
+    if (state.routeRuleGroups.length <= 1) return;
+    final nextGroups =
+        state.routeRuleGroups.where((g) => g.id != groupId).toList();
+    if (nextGroups.length == state.routeRuleGroups.length) return;
+    final nextActive = state.activeRouteGroupId == groupId
+        ? nextGroups.first
+        : (nextGroups
+                .where((g) => g.id == state.activeRouteGroupId)
+                .firstOrNull ??
+            nextGroups.first);
+    await update(state.copyWith(
+      routeRuleGroups: nextGroups,
+      activeRouteGroupId: nextActive.id,
+      routeRules: nextActive.rules,
+      routeFinal: nextActive.routeFinal,
+    ));
+  }
+
+  Future<void> resetBypassCnGroup() async {
+    final defBypass = RouteRulePresets.defaultBypassCnGroup();
+    final existingIdx = state.routeRuleGroups
+        .indexWhere((g) => g.id == RouteRulePresets.bypassCnGroupId);
+    final nextGroups = [...state.routeRuleGroups];
+    if (existingIdx >= 0) {
+      nextGroups[existingIdx] = defBypass;
+    } else {
+      nextGroups.insert(0, defBypass);
+    }
+    final nextRuleSets = [...state.ruleSets];
+    final tags = nextRuleSets.map((e) => e.tag).toSet();
+    for (final rs in RuleSetPresets.defaultRuleSets()) {
+      if (!tags.contains(rs.tag)) {
+        nextRuleSets.add(rs);
+        tags.add(rs.tag);
+      }
+    }
+    await update(state.copyWith(
+      routeRuleGroups: nextGroups,
+      activeRouteGroupId: defBypass.id,
+      routeRules: defBypass.rules,
+      routeFinal: defBypass.routeFinal,
+      ruleSets: nextRuleSets,
+    ));
+  }
+
   Future<void> addRouteRule(RouteRule rule) async {
-    await update(state.copyWith(routeRules: [...state.routeRules, rule]));
+    await _mutateActiveRouteGroup((list) => [...list, rule]);
   }
 
   Future<void> updateRouteRule(RouteRule rule) async {
-    final next = state.routeRules
-        .map((r) => r.id == rule.id ? rule : r)
-        .toList();
-    await update(state.copyWith(routeRules: next));
+    await _mutateActiveRouteGroup(
+      (list) => list.map((r) => r.id == rule.id ? rule : r).toList(),
+    );
   }
 
   Future<void> toggleRouteRule(String ruleId, bool enabled) async {
-    final next = state.routeRules
-        .map((r) => r.id == ruleId ? r.copyWith(enabled: enabled) : r)
-        .toList();
-    await update(state.copyWith(routeRules: next));
+    await _mutateActiveRouteGroup(
+      (list) => list
+          .map((r) => r.id == ruleId ? r.copyWith(enabled: enabled) : r)
+          .toList(),
+    );
   }
 
   Future<void> deleteRouteRule(String ruleId) async {
-    final next = state.routeRules.where((r) => r.id != ruleId).toList();
-    await update(state.copyWith(routeRules: next));
+    await _mutateActiveRouteGroup(
+      (list) => list.where((r) => r.id != ruleId).toList(),
+    );
   }
 
   Future<void> reorderRouteRules(int oldIndex, int newIndex) async {
-    final list = [...state.routeRules];
-    if (oldIndex < 0 || oldIndex >= list.length) return;
-    if (newIndex > oldIndex) newIndex -= 1;
-    final item = list.removeAt(oldIndex);
-    list.insert(newIndex.clamp(0, list.length), item);
-    await update(state.copyWith(routeRules: list));
+    await _mutateActiveRouteGroup((current) {
+      final list = [...current];
+      if (oldIndex < 0 || oldIndex >= list.length) return list;
+      if (newIndex > oldIndex) newIndex -= 1;
+      final item = list.removeAt(oldIndex);
+      list.insert(newIndex.clamp(0, list.length), item);
+      return list;
+    });
   }
 
   Future<void> addDnsServer(DnsServerConfig server) async {
@@ -500,6 +644,198 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
     await _persist();
   }
 
+  Future<void> updateProfileMeta(
+    String profileId, {
+    required String name,
+    String? subscriptionUrl,
+  }) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) return;
+    final target = state.profiles[idx];
+    final trimmedUrl = subscriptionUrl?.trim();
+    final updated = ProxyProfile(
+      id: target.id,
+      name: trimmedName,
+      nodes: target.nodes,
+      selectedNodeId: target.selectedNodeId,
+      updatedAt: DateTime.now(),
+      subscriptionUrl: subscriptionUrl == null
+          ? target.subscriptionUrl
+          : (trimmedUrl!.isEmpty ? null : trimmedUrl),
+      uploadBytes: target.uploadBytes,
+      downloadBytes: target.downloadBytes,
+      totalBytes: target.totalBytes,
+      expireTimestamp: target.expireTimestamp,
+      autoFailover: target.autoFailover,
+      failoverUrl: target.failoverUrl,
+      failoverIntervalSec: target.failoverIntervalSec,
+      failoverToleranceMs: target.failoverToleranceMs,
+      interruptExistingConnections: target.interruptExistingConnections,
+    );
+    final list = [...state.profiles];
+    list[idx] = updated;
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
+  Future<void> updateNodeInGroup(
+    String profileId,
+    ProxyNode updatedNode,
+  ) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final target = state.profiles[idx];
+    final otherTags = target.nodes
+        .where((n) => n.id != updatedNode.id)
+        .map((n) => n.tag)
+        .toSet();
+    var uniqueTag = updatedNode.tag.trim().isEmpty
+        ? '${updatedNode.server}:${updatedNode.serverPort}'
+        : updatedNode.tag.trim();
+    if (uniqueTag == 'proxy' || uniqueTag == 'direct' || uniqueTag == 'auto') {
+      uniqueTag = '$uniqueTag-node';
+    }
+    var base = uniqueTag;
+    var suffix = 2;
+    while (otherTags.contains(uniqueTag)) {
+      uniqueTag = '$base ($suffix)';
+      suffix++;
+    }
+    final ob = Map<String, dynamic>.from(updatedNode.outboundConfig)
+      ..['tag'] = uniqueTag;
+    final sanitizedNode = updatedNode.copyWith(tag: uniqueTag, outboundConfig: ob);
+    final nextNodes = target.nodes
+        .map((n) => n.id == updatedNode.id ? sanitizedNode : n)
+        .toList();
+    final list = [...state.profiles];
+    list[idx] = target.copyWith(
+      nodes: nextNodes,
+      updatedAt: DateTime.now(),
+    );
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
+  Future<void> addSingleNodeToGroup(String profileId, ProxyNode node) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final target = state.profiles[idx];
+    final existingTags = target.nodes.map((n) => n.tag).toSet();
+    var tag = node.tag.trim().isEmpty
+        ? '${node.server}:${node.serverPort}'
+        : node.tag.trim();
+    if (tag == 'proxy' || tag == 'direct' || tag == 'auto') {
+      tag = '$tag-node';
+    }
+    final base = tag;
+    var suffix = 2;
+    while (existingTags.contains(tag)) {
+      tag = '$base ($suffix)';
+      suffix++;
+    }
+    final ob = Map<String, dynamic>.from(node.outboundConfig)..['tag'] = tag;
+    final prepared = node.copyWith(tag: tag, outboundConfig: ob);
+    final list = [...state.profiles];
+    list[idx] = target.copyWith(
+      nodes: [...target.nodes, prepared],
+      updatedAt: DateTime.now(),
+    );
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
+  Future<void> duplicateNodeInGroup(String profileId, String nodeId) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final target = state.profiles[idx];
+    final orig = target.nodes.where((n) => n.id == nodeId).firstOrNull;
+    if (orig == null) return;
+    final copy = orig.copyWith(
+      id: 'node_${DateTime.now().microsecondsSinceEpoch}',
+      tag: '${orig.tag} (副本)',
+      outboundConfig: Map<String, dynamic>.from(orig.outboundConfig),
+      clearLatency: true,
+    );
+    await addSingleNodeToGroup(profileId, copy);
+  }
+
+  Future<void> moveNodeToGroup(
+    String fromProfileId,
+    String nodeId,
+    String toProfileId,
+  ) async {
+    if (fromProfileId == toProfileId) return;
+    final fromIdx = state.profiles.indexWhere((p) => p.id == fromProfileId);
+    final toIdx = state.profiles.indexWhere((p) => p.id == toProfileId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    final fromGroup = state.profiles[fromIdx];
+    final toGroup = state.profiles[toIdx];
+    if (fromGroup.nodes.length <= 1) return;
+    final node = fromGroup.nodes.where((n) => n.id == nodeId).firstOrNull;
+    if (node == null) return;
+
+    final remaining = fromGroup.nodes.where((n) => n.id != nodeId).toList();
+    final nextFromSel = remaining.any((n) => n.id == fromGroup.selectedNodeId)
+        ? fromGroup.selectedNodeId
+        : remaining.first.id;
+
+    final existingTags = toGroup.nodes.map((n) => n.tag).toSet();
+    var tag = node.tag;
+    var suffix = 2;
+    while (existingTags.contains(tag)) {
+      tag = '${node.tag} ($suffix)';
+      suffix++;
+    }
+    final movedOb = Map<String, dynamic>.from(node.outboundConfig)..['tag'] = tag;
+    final movedNode = node.copyWith(tag: tag, outboundConfig: movedOb);
+
+    final list = [...state.profiles];
+    list[fromIdx] = fromGroup.copyWith(
+      nodes: remaining,
+      selectedNodeId: nextFromSel,
+      updatedAt: DateTime.now(),
+    );
+    list[toIdx] = toGroup.copyWith(
+      nodes: [...toGroup.nodes, movedNode],
+      updatedAt: DateTime.now(),
+    );
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
+  Future<void> sortGroupNodes(
+    String profileId, {
+    required bool byLatency,
+  }) async {
+    final idx = state.profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final target = state.profiles[idx];
+    final sorted = [...target.nodes];
+    if (byLatency) {
+      sorted.sort((a, b) => (a.latencyMs ?? 999999).compareTo(b.latencyMs ?? 999999));
+    } else {
+      sorted.sort((a, b) => a.tag.toLowerCase().compareTo(b.tag.toLowerCase()));
+    }
+    final list = [...state.profiles];
+    list[idx] = target.copyWith(nodes: sorted);
+    state = state.copyWith(profiles: list);
+    await _persist();
+  }
+
+  Future<int> refreshAllSubscriptions() async {
+    var updatedCount = 0;
+    final subs = state.profiles.where((p) => p.isSubscription).toList();
+    for (final sub in subs) {
+      try {
+        await refreshSubscription(sub.id);
+        updatedCount++;
+      } catch (_) {}
+    }
+    return updatedCount;
+  }
+
   Future<void> deleteProfile(String profileId) async {
     final list = state.profiles.where((p) => p.id != profileId).toList();
     final nextActive = state.activeProfileId == profileId
@@ -534,9 +870,11 @@ class LogsNotifier extends StateNotifier<List<CoreLogEntry>> {
   StreamSubscription<CoreLogEntry>? _sub;
 
   void add(String message, {String level = 'info'}) {
+    final clean = CoreLogEntry.sanitize(message).trim();
+    if (clean.isEmpty) return;
     final next = [
       ...state,
-      CoreLogEntry(timestamp: DateTime.now(), level: level, message: message),
+      CoreLogEntry(timestamp: DateTime.now(), level: level, message: clean),
     ];
     state = next.length > _maxLogs ? next.sublist(next.length - _maxLogs) : next;
   }
@@ -564,6 +902,65 @@ enum ConnectivityStatus {
   unreachable,
 }
 
+class ConnectProbeResult {
+  const ConnectProbeResult({
+    required this.reachable,
+    this.latencyMs,
+    this.exitIp,
+    this.error,
+  });
+
+  final bool reachable;
+  final int? latencyMs;
+  final String? exitIp;
+  final String? error;
+}
+
+typedef ConnectProbeFn = Future<ConnectProbeResult> Function(
+  AppSettings settings,
+  String activeNodeTag,
+);
+
+Future<ConnectProbeResult> _defaultConnectProbe(
+  AppSettings settings,
+  String activeNodeTag,
+) async {
+  final api = ClashApiClient(port: settings.clashApiPort);
+  int? clashDelay;
+  ({
+    bool reachable,
+    String? ip,
+    int? latencyMs,
+    String? probeUrl,
+    String? error,
+  })? exitRes;
+
+  await Future.wait([
+    () async {
+      clashDelay = await api.testDelay(activeNodeTag, timeoutMs: 5000);
+    }(),
+    () async {
+      exitRes = await ClashApiClient.verifyExitIp(
+        settings.mixedPort,
+        timeout: const Duration(seconds: 6),
+      );
+    }(),
+  ]);
+
+  final bestLatency = clashDelay ?? exitRes?.latencyMs;
+  final isReachable = (exitRes?.reachable ?? false) || clashDelay != null;
+  return ConnectProbeResult(
+    reachable: isReachable,
+    latencyMs: bestLatency,
+    exitIp: exitRes?.ip,
+    error: isReachable ? null : (exitRes?.error ?? 'Proxy latency probe timed out'),
+  );
+}
+
+final connectProbeProvider = Provider<ConnectProbeFn>(
+  (ref) => _defaultConnectProbe,
+);
+
 class ConnectionStateData {
   const ConnectionStateData({
     this.status = CoreConnectionState.disconnected,
@@ -585,6 +982,8 @@ class ConnectionStateData {
     this.testingIp = false,
     this.testingDelay = false,
     this.coreVersion = AppBuildInfo.singBoxVersion,
+    this.diagnosticPromptNonce = 0,
+    this.diagnosticPromptReason,
   });
 
   final CoreConnectionState status;
@@ -606,6 +1005,8 @@ class ConnectionStateData {
   final bool testingIp;
   final bool testingDelay;
   final String coreVersion;
+  final int diagnosticPromptNonce;
+  final String? diagnosticPromptReason;
 
   bool get isConnected => status == CoreConnectionState.connected;
   bool get isBusy =>
@@ -641,6 +1042,9 @@ class ConnectionStateData {
     bool? testingIp,
     bool? testingDelay,
     String? coreVersion,
+    int? diagnosticPromptNonce,
+    String? diagnosticPromptReason,
+    bool clearDiagnosticPromptReason = false,
   }) {
     return ConnectionStateData(
       status: status ?? this.status,
@@ -670,6 +1074,11 @@ class ConnectionStateData {
       testingIp: testingIp ?? this.testingIp,
       testingDelay: testingDelay ?? this.testingDelay,
       coreVersion: coreVersion ?? this.coreVersion,
+      diagnosticPromptNonce:
+          diagnosticPromptNonce ?? this.diagnosticPromptNonce,
+      diagnosticPromptReason: clearDiagnosticPromptReason
+          ? null
+          : (diagnosticPromptReason ?? this.diagnosticPromptReason),
     );
   }
 }
@@ -691,6 +1100,7 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   int _lastNativeTx = 0;
   int _lastNativeRx = 0;
   int _connectionEpoch = 0;
+  bool _suppressDisconnectReset = false;
 
   Future<void> _loadCoreVersion() async {
     final ver = await _ref.read(coreEngineProvider).getCoreVersion();
@@ -703,26 +1113,34 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   void _handleEngineState(CoreConnectionState next) {
     if (!mounted) return;
     if (next == CoreConnectionState.connected) {
-      final now = DateTime.now();
+      // Keep status in `connecting` until auto latency test succeeds.
       _connectionEpoch++;
       final epoch = _connectionEpoch;
       state = state.copyWith(
-        status: next,
-        connectedAt: now,
-        elapsed: Duration.zero,
+        status: CoreConnectionState.connecting,
         connectivityStatus: ConnectivityStatus.checking,
         clearConnectivityMessage: true,
         clearError: true,
+        testingDelay: true,
+        testingIp: true,
       );
       _ref.read(configDirtyProvider.notifier).state = false;
-      _startTimers();
-      // Auto-detect active node latency, connectivity & group delays on connect.
-      unawaited(_runPostConnectChecks(epoch: epoch, testAllGroupNodes: true));
+      unawaited(
+        _runPostConnectChecks(
+          epoch: epoch,
+          testAllGroupNodes: true,
+          isInitialConnect: true,
+        ),
+      );
     } else if (next == CoreConnectionState.disconnected) {
       _connectionEpoch++;
       _stopTimers();
       _lastNativeTx = 0;
       _lastNativeRx = 0;
+      if (_suppressDisconnectReset) {
+        _suppressDisconnectReset = false;
+        return;
+      }
       state = state.copyWith(
         status: next,
         clearConnectedAt: true,
@@ -737,7 +1155,13 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
         downSpeed: 0,
         totalUp: 0,
         totalDown: 0,
+        testingDelay: false,
+        testingIp: false,
       );
+    } else if (next == CoreConnectionState.disconnecting &&
+        _suppressDisconnectReset) {
+      // Keep error state visible when tearing down after a failed latency probe.
+      return;
     } else {
       state = state.copyWith(status: next);
     }
@@ -874,6 +1298,10 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
       state = state.copyWith(
         status: CoreConnectionState.error,
         errorMessage: e.toString(),
+        testingDelay: false,
+        testingIp: false,
+        diagnosticPromptNonce: state.diagnosticPromptNonce + 1,
+        diagnosticPromptReason: e.toString(),
       );
     }
   }
@@ -920,13 +1348,29 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   Future<void> _runPostConnectChecks({
     required int epoch,
     bool testAllGroupNodes = true,
+    bool isInitialConnect = false,
   }) async {
-    await Future<void>.delayed(const Duration(milliseconds: 350));
-    if (!mounted || !state.isConnected || epoch != _connectionEpoch) return;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (!mounted || epoch != _connectionEpoch) return;
+    if (isInitialConnect
+        ? state.status != CoreConnectionState.connecting
+        : !state.isConnected) {
+      return;
+    }
 
     final profile = _ref.read(profilesProvider).activeProfile;
     final activeNode = profile?.selectedNode;
-    if (profile == null || activeNode == null) return;
+    if (profile == null || activeNode == null) {
+      if (isInitialConnect) {
+        state = state.copyWith(
+          status: CoreConnectionState.error,
+          errorMessage: 'No active subscription group selected',
+          testingDelay: false,
+          testingIp: false,
+        );
+      }
+      return;
+    }
 
     final settings = _ref.read(settingsProvider);
     final api = ClashApiClient(port: settings.clashApiPort);
@@ -944,67 +1388,100 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
             ? state.autoSelectedNodeTag!
             : activeNode.tag;
 
-    int? clashDelay;
-    ({
-      bool reachable,
-      String? ip,
-      int? latencyMs,
-      String? probeUrl,
-      String? error,
-    })? exitRes;
+    final probe = await _ref.read(connectProbeProvider)(settings, activeTag);
 
-    await Future.wait([
-      () async {
-        clashDelay = await api.testDelay(activeTag, timeoutMs: 5000);
-      }(),
-      () async {
-        exitRes = await ClashApiClient.verifyExitIp(
-          settings.mixedPort,
-          timeout: const Duration(seconds: 7),
-        );
-      }(),
-    ]);
+    if (!mounted || epoch != _connectionEpoch) return;
 
-    if (!mounted || !state.isConnected || epoch != _connectionEpoch) return;
-
-    final bestLatency = clashDelay ?? exitRes?.latencyMs;
-    final isReachable = (exitRes?.reachable ?? false) || clashDelay != null;
     final now = DateTime.now();
+    if (probe.reachable) {
+      if (probe.latencyMs != null) {
+        await profilesNotifier.updateNodeLatency(
+          profile.id,
+          activeNode.id,
+          probe.latencyMs,
+        );
+      }
 
-    if (bestLatency != null) {
-      await profilesNotifier.updateNodeLatency(
-        profile.id,
-        activeNode.id,
-        bestLatency,
+      final msg =
+          'OK${probe.exitIp != null ? ' · ${probe.exitIp}' : ''}${probe.latencyMs != null ? ' · ${probe.latencyMs} ms' : ''}';
+
+      state = state.copyWith(
+        status: CoreConnectionState.connected,
+        connectedAt: isInitialConnect ? now : state.connectedAt,
+        elapsed: isInitialConnect ? Duration.zero : state.elapsed,
+        latencyMs: probe.latencyMs,
+        clearLatency: probe.latencyMs == null,
+        exitIp: probe.exitIp ?? state.exitIp,
+        connectivityStatus: ConnectivityStatus.reachable,
+        connectivityMessage: msg,
+        lastCheckedAt: now,
+        testingDelay: false,
+        testingIp: false,
+        clearError: true,
       );
+
+      if (isInitialConnect) {
+        _startTimers();
+      }
+
+      _ref.read(logsProvider.notifier).add(
+            'Auto connectivity check: REACHABLE ($msg)',
+            level: 'info',
+          );
+
+      if (testAllGroupNodes && profile.nodes.length > 1) {
+        await _testGroupNodesInBatches(profile, api, epoch);
+      }
+      return;
     }
 
-    final msg = isReachable
-        ? 'OK${exitRes?.ip != null ? ' · ${exitRes!.ip}' : ''}${bestLatency != null ? ' · $bestLatency ms' : ''}'
-        : (exitRes?.error ?? 'Proxy probe timed out');
-
-    state = state.copyWith(
-      latencyMs: bestLatency,
-      clearLatency: bestLatency == null,
-      exitIp: exitRes?.ip ?? state.exitIp,
-      connectivityStatus: isReachable
-          ? ConnectivityStatus.reachable
-          : ConnectivityStatus.unreachable,
-      connectivityMessage: msg,
-      lastCheckedAt: now,
-      testingDelay: false,
-      testingIp: false,
-    );
+    // Timeout / unreachable on auto latency check
+    await profilesNotifier.updateNodeLatency(profile.id, activeNode.id, null);
+    final detail = probe.error?.trim().isNotEmpty == true
+        ? probe.error!.trim()
+        : '节点无响应或网络超时';
+    final failMsg = '连接延迟测试超时（连接失败）：$detail';
+    final promptReason = '连接节点「${activeNode.tag}」时自动延迟测试超时，连接已中止。';
 
     _ref.read(logsProvider.notifier).add(
-          isReachable
-              ? 'Auto connectivity check: REACHABLE ($msg)'
-              : 'Auto connectivity check: UNREACHABLE ($msg)',
-          level: isReachable ? 'info' : 'warn',
+          'Auto latency check FAILED on connect: $failMsg',
+          level: 'error',
         );
 
-    if (testAllGroupNodes && profile.nodes.length > 1) {
-      await _testGroupNodesInBatches(profile, api, epoch);
+    if (isInitialConnect) {
+      _suppressDisconnectReset = true;
+      _stopTimers();
+      try {
+        await _ref.read(coreEngineProvider).stop();
+      } catch (_) {}
+      _suppressDisconnectReset = false;
+      if (!mounted) return;
+      state = state.copyWith(
+        status: CoreConnectionState.error,
+        clearConnectedAt: true,
+        clearLatency: true,
+        clearAutoSelected: true,
+        clearProxySelected: true,
+        connectivityStatus: ConnectivityStatus.unreachable,
+        connectivityMessage: failMsg,
+        errorMessage: failMsg,
+        lastCheckedAt: now,
+        testingDelay: false,
+        testingIp: false,
+        diagnosticPromptNonce: state.diagnosticPromptNonce + 1,
+        diagnosticPromptReason: promptReason,
+      );
+    } else {
+      state = state.copyWith(
+        clearLatency: true,
+        connectivityStatus: ConnectivityStatus.unreachable,
+        connectivityMessage: failMsg,
+        lastCheckedAt: now,
+        testingDelay: false,
+        testingIp: false,
+        diagnosticPromptNonce: state.diagnosticPromptNonce + 1,
+        diagnosticPromptReason: '切换至节点「${activeNode.tag}」后延迟测试超时。',
+      );
     }
   }
 

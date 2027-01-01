@@ -111,8 +111,11 @@ class SingBoxConfigGenerator {
       });
     }
 
+    final activeRouteRules = settings.effectiveRouteRules;
+    final activeRouteFinal = settings.effectiveRouteFinal;
+
     // 3. Emit any additional subscription groups referenced by enabled RouteRules
-    final referencedGroupIds = settings.routeRules
+    final referencedGroupIds = activeRouteRules
         .where((r) =>
             r.enabled &&
             r.action == RouteRuleAction.group &&
@@ -180,13 +183,13 @@ class SingBoxConfigGenerator {
       'tag': 'direct',
     });
 
-    // 4. Shared Rule-Sets (deduplicated merge of settings.ruleSets + legacy rule.ruleSetUrl)
+    // 4. Shared Rule-Sets (deduplicated merge of settings.ruleSets + auto-resolved preset tags)
     final ruleSets = <Map<String, dynamic>>[];
     final ruleSetTags = <String>{};
-    for (final rs in settings.ruleSets) {
+    void addRemoteRuleSet(RuleSetConfig rs) {
       final tag = rs.tag.trim();
       final url = rs.url.trim();
-      if (tag.isEmpty || url.isEmpty || ruleSetTags.contains(tag)) continue;
+      if (tag.isEmpty || url.isEmpty || ruleSetTags.contains(tag)) return;
       ruleSetTags.add(tag);
       ruleSets.add({
         'tag': tag,
@@ -199,6 +202,27 @@ class SingBoxConfigGenerator {
         'update_interval':
             rs.updateInterval.trim().isEmpty ? '1d' : rs.updateInterval.trim(),
       });
+    }
+
+    for (final rs in settings.ruleSets) {
+      addRemoteRuleSet(rs);
+    }
+
+    // Safety net: ensure any preset rule-set tag referenced by active rules is defined.
+    final presetCatalog = RuleSetPresets.catalog(isZh: false);
+    final referencedPresetTags = <String>{
+      for (final r in activeRouteRules)
+        if (r.enabled && r.matchType == RouteMatchType.ruleSet) ...r.ruleSetTags,
+      for (final dr in settings.dnsRules)
+        if (dr.enabled && dr.matchType == DnsRuleMatchType.ruleSet)
+          ...dr.ruleSetTags,
+    };
+    for (final tag in referencedPresetTags) {
+      if (ruleSetTags.contains(tag)) continue;
+      final match = presetCatalog.where((c) => c.tag == tag.trim()).firstOrNull;
+      if (match != null) {
+        addRemoteRuleSet(match);
+      }
     }
 
     // 5. DNS servers (sing-box 1.14 typed servers)
@@ -279,7 +303,7 @@ class SingBoxConfigGenerator {
     ];
     var hasPrivateIpRule = false;
 
-    for (final rule in settings.routeRules) {
+    for (final rule in activeRouteRules) {
       if (!rule.enabled) continue;
 
       final clause = <String, dynamic>{};
@@ -406,7 +430,7 @@ class SingBoxConfigGenerator {
       rules.add(clause);
     }
 
-    if (!hasPrivateIpRule && settings.routeRules.isEmpty && settings.bypassLan) {
+    if (!hasPrivateIpRule && activeRouteRules.isEmpty && settings.bypassLan) {
       rules.add({'ip_is_private': true, 'outbound': 'direct'});
     }
 
@@ -523,10 +547,10 @@ class SingBoxConfigGenerator {
 
     final effectiveRouteFinal = settings.routingMode == RoutingMode.direct
         ? 'direct'
-        : (settings.routeFinal == 'direct' ||
-                settings.routeFinal == 'proxy' ||
-                seenTags.contains(settings.routeFinal)
-            ? settings.routeFinal
+        : (activeRouteFinal == 'direct' ||
+                activeRouteFinal == 'proxy' ||
+                seenTags.contains(activeRouteFinal)
+            ? activeRouteFinal
             : 'proxy');
 
     final dns = <String, dynamic>{
