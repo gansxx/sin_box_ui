@@ -100,7 +100,15 @@ void main() {
     expect(find.text('通用'), findsOneWidget);
     expect(find.text('TUN 协议栈'), findsOneWidget);
 
-    await tester.drag(find.byType(ListView).last, const Offset(0, -1400));
+    await tester.scrollUntilVisible(
+      find.text('检查更新'),
+      300.0,
+      scrollable: find.descendant(
+        of: find.byType(ListView).last,
+        matching: find.byType(Scrollable),
+      ),
+      maxScrolls: 20,
+    );
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('复制下载链接'), findsNothing);
