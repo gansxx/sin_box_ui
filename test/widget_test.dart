@@ -112,6 +112,21 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('功能需求与反馈收集'), findsOneWidget);
     expect(find.text('提交反馈'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Verify Logs screen wraps logs in SelectionArea for copying
+    await tester.tap(find.text('日志'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(SelectionArea), findsWidgets);
+
+    // Verify Home Diagnostics button opens native user-friendly DiagnosticsScreen
+    await tester.tap(find.text('首页'));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.byTooltip('立即诊断'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('一键网络诊断'), findsOneWidget);
   });
 
   testWidgets('renders mobile NavigationBar with Routing and IP Check tabs',

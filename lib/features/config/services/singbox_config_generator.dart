@@ -566,6 +566,8 @@ class SingBoxConfigGenerator {
       'default_domain_resolver': effectiveDefaultResolver,
       if (!isAndroid && settings.autoDetectInterface)
         'auto_detect_interface': true,
+      if (!isAndroid && settings.serviceMode == ServiceMode.vpn)
+        'find_process': true,
       if (ruleSets.isNotEmpty) 'rule_set': ruleSets,
       'rules': rules,
       'final': effectiveRouteFinal,

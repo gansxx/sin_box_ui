@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -239,6 +241,9 @@ Future<void> showSurveyFeedbackDialog(
 ) async {
   final isZh = ref.read(settingsProvider).locale == AppLocale.zh;
   final surveyState = ref.read(surveyProvider);
+  if (surveyState.activeSurvey == null && !surveyState.loading) {
+    unawaited(ref.read(surveyProvider.notifier).loadActiveSurveys());
+  }
   final survey = surveyState.activeSurvey ??
       SurveyDefinition.fallbackTemplate(isZh: isZh);
 

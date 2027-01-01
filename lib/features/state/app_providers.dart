@@ -27,8 +27,20 @@ const String _activeProfileIdKey = 'sin_box_ui_active_profile_v1';
 const String _lastUpdateCheckKey = 'sin_box_ui_last_update_check_ms';
 
 // PostHog Analytics client singleton (zero-secret: posts via Cloudflare S2S proxy)
+// Routes through the local mixed proxy when connected so cross-machine users in
+// regions where workers.dev is blocked can still load and submit Surveys cleanly.
 final analyticsClientProvider = Provider<PostHogAnalyticsClient>((ref) {
-  return PostHogAnalyticsClient();
+  return PostHogAnalyticsClient(
+    localProxyPortResolver: () {
+      try {
+        final conn = ref.read(connectionProvider);
+        if (!conn.isConnected) return null;
+        return ref.read(settingsProvider).mixedPort;
+      } catch (_) {
+        return null;
+      }
+    },
+  );
 });
 
 // Core Engine singleton
@@ -1097,6 +1109,8 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
   StreamSubscription<TrafficSample>? _trafficSub;
   Timer? _elapsedTimer;
   Timer? _groupPollTimer;
+  Timer? _tunProcessLogTimer;
+  final Set<String> _seenTunConnIds = {};
   int _lastNativeTx = 0;
   int _lastNativeRx = 0;
   int _connectionEpoch = 0;
@@ -1212,6 +1226,40 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
       const Duration(seconds: 5),
       (_) => unawaited(_refreshAutoSelectedNode()),
     );
+
+    // In Windows TUN mode, poll Clash API /connections to log proxied program names.
+    if (!Platform.isAndroid && settings.serviceMode == ServiceMode.vpn) {
+      unawaited(_pollTunProxiedProcesses());
+      _tunProcessLogTimer = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_pollTunProxiedProcesses()),
+      );
+    }
+  }
+
+  Future<void> _pollTunProxiedProcesses() async {
+    if (!mounted || !state.isConnected) return;
+    final settings = _ref.read(settingsProvider);
+    if (Platform.isAndroid || settings.serviceMode != ServiceMode.vpn) return;
+    try {
+      final snap =
+          await ClashApiClient(port: settings.clashApiPort).getConnections();
+      if (!mounted || !state.isConnected) return;
+      final logs = _ref.read(logsProvider.notifier);
+      for (final c in snap.connections) {
+        if (!c.isProxied || c.id.isEmpty) continue;
+        if (_seenTunConnIds.contains(c.id)) continue;
+        if (_seenTunConnIds.length >= 600) {
+          _seenTunConnIds.remove(_seenTunConnIds.first);
+        }
+        _seenTunConnIds.add(c.id);
+        final procName = c.process.isNotEmpty ? c.process : 'unknown';
+        logs.add(
+          '[TUN 代理] 程序: $procName | 目标: ${c.host} (${c.network}) | 通道: ${c.chains.join(' → ')}',
+          level: 'info',
+        );
+      }
+    } catch (_) {}
   }
 
   Future<void> _refreshAutoSelectedNode() async {
@@ -1237,6 +1285,9 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
     _elapsedTimer = null;
     _groupPollTimer?.cancel();
     _groupPollTimer = null;
+    _tunProcessLogTimer?.cancel();
+    _tunProcessLogTimer = null;
+    _seenTunConnIds.clear();
     _trafficSub?.cancel();
     _trafficSub = null;
   }
@@ -1428,6 +1479,11 @@ class ConnectionNotifier extends StateNotifier<ConnectionStateData> {
             'Auto connectivity check: REACHABLE ($msg)',
             level: 'info',
           );
+
+      // Refresh remote Survey definition if not yet loaded (e.g. blocked before proxy).
+      if (_ref.read(surveyProvider).activeSurvey == null) {
+        unawaited(_ref.read(surveyProvider.notifier).loadActiveSurveys());
+      }
 
       if (testAllGroupNodes && profile.nodes.length > 1) {
         await _testGroupNodesInBatches(profile, api, epoch);

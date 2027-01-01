@@ -733,29 +733,7 @@ class _RouteRulesScreenState extends ConsumerState<RouteRulesScreen>
   // Route Rule Dialogs & Presets
   // ---------------------------------------------------------------------------
   Future<void> _showRoutePresetsSheet(AppStrings s) async {
-    final presets = [
-      ...RouteRulePresets.catalog(isZh: s.isZh),
-      RouteRule(
-        id: 'preset_rs_geoip_cn',
-        name: s.isZh ? '规则集: geoip-cn → 直连' : 'Rule-Set: geoip-cn → Direct',
-        matchType: RouteMatchType.ruleSet,
-        ruleSetTags: const ['geoip-cn'],
-        ruleSetUrl:
-            'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs',
-        action: RouteRuleAction.direct,
-      ),
-      RouteRule(
-        id: 'preset_rs_non_cn',
-        name: s.isZh
-            ? '规则集: geolocation-!cn → 代理'
-            : 'Rule-Set: geolocation-!cn → Proxy',
-        matchType: RouteMatchType.ruleSet,
-        ruleSetTags: const ['geosite-geolocation-!cn'],
-        ruleSetUrl:
-            'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-!cn.srs',
-        action: RouteRuleAction.proxy,
-      ),
-    ];
+    final presets = RouteRulePresets.catalog(isZh: s.isZh);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -789,19 +767,6 @@ class _RouteRulesScreenState extends ConsumerState<RouteRulesScreen>
                 side: BorderSide.none,
               ),
               onTap: () async {
-                final settings = ref.read(settingsProvider);
-                // Auto-register matching shared Rule-Set if rule uses one
-                if (rule.matchType == RouteMatchType.ruleSet &&
-                    rule.ruleSetTags.isNotEmpty &&
-                    rule.ruleSetUrl != null) {
-                  for (final tag in rule.ruleSetTags) {
-                    if (!settings.ruleSets.any((e) => e.tag == tag)) {
-                      await ref.read(settingsProvider.notifier).addRuleSet(
-                            RuleSetConfig(tag: tag, url: rule.ruleSetUrl!),
-                          );
-                    }
-                  }
-                }
                 final copy = rule.copyWith(
                   id: 'rule_${DateTime.now().microsecondsSinceEpoch}_$i',
                 );
@@ -817,321 +782,281 @@ class _RouteRulesScreenState extends ConsumerState<RouteRulesScreen>
   }
 
   Future<void> _showRouteRuleDialog(AppStrings s, {RouteRule? existing}) async {
-    final groups = ref.read(profilesProvider).profiles;
-    final sharedRuleSets = ref.read(settingsProvider).ruleSets;
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final valuesCtrl =
         TextEditingController(text: existing?.values.join('\n') ?? '');
-    final urlCtrl = TextEditingController(text: existing?.ruleSetUrl ?? '');
-    final tagsCtrl =
-        TextEditingController(text: existing?.ruleSetTags.join(', ') ?? '');
     final remarkCtrl = TextEditingController(text: existing?.remark ?? '');
-    var matchType = existing?.matchType ?? RouteMatchType.domainSuffix;
-    var action = existing?.action ?? RouteRuleAction.direct;
-    var invert = existing?.invert ?? false;
-    var rejectMethod = existing?.rejectMethod ?? 'default';
-    var resolveStrategy = existing?.resolveStrategy ?? 'prefer_ipv4';
-    String? targetGroupId = existing?.targetGroupId ??
-        (groups.isNotEmpty ? groups.first.id : null);
+
+    final allowedTypes = <RouteMatchType>[
+      ...RouteMatchType.editableTypes,
+      if (existing != null &&
+          !RouteMatchType.editableTypes.contains(existing.matchType))
+        existing.matchType,
+    ];
+    var matchType = existing != null && allowedTypes.contains(existing.matchType)
+        ? existing.matchType
+        : RouteMatchType.domainSuffix;
+
+    var action = existing != null &&
+            RouteRuleAction.editableActions.contains(existing.action)
+        ? existing.action
+        : RouteRuleAction.proxy;
     String? error;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          title: Text(existing == null ? s.addRule : s.editRule),
-          content: SizedBox(
-            width: 540,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: InputDecoration(labelText: s.ruleName),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<RouteMatchType>(
-                    initialValue: matchType,
-                    decoration: InputDecoration(labelText: s.matchType),
-                    items: RouteMatchType.values
-                        .map((t) => DropdownMenuItem(
-                              value: t,
-                              child: Text(t.label(isZh: s.isZh)),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setDlgState(() => matchType = v);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  if (matchType == RouteMatchType.ruleSet) ...[
-                    if (sharedRuleSets.isNotEmpty) ...[
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: sharedRuleSets.map((rs) {
-                          final currentTags = tagsCtrl.text
-                              .split(',')
-                              .map((e) => e.trim())
-                              .where((e) => e.isNotEmpty)
-                              .toSet();
-                          final selected = currentTags.contains(rs.tag);
-                          return FilterChip(
-                            label: Text(rs.tag,
-                                style: const TextStyle(
-                                    fontSize: 11, fontFamily: AppTheme.monoFont)),
-                            selected: selected,
-                            onSelected: (on) {
-                              if (on) {
-                                currentTags.add(rs.tag);
-                              } else {
-                                currentTags.remove(rs.tag);
-                              }
-                              setDlgState(() {
-                                tagsCtrl.text = currentTags.join(', ');
-                              });
-                            },
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
+        builder: (ctx, setDlgState) {
+          final isLegacyType =
+              !RouteMatchType.editableTypes.contains(matchType);
+          final chips = matchType.exampleChips;
+          final helper = matchType.helperText(isZh: s.isZh);
+          return AlertDialog(
+            title: Text(existing == null ? s.addRule : s.editRule),
+            content: SizedBox(
+              width: 520,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                     TextField(
-                      controller: tagsCtrl,
+                      controller: nameCtrl,
                       decoration: InputDecoration(
-                        labelText: s.isZh
-                            ? '引用 Rule-Set Tag（逗号分隔）'
-                            : 'Rule-Set Tags (comma-separated)',
-                        hintText: 'geosite-cn, geoip-cn',
+                        labelText: s.ruleName,
+                        hintText: s.isZh
+                            ? '例如：常用国内域名直连'
+                            : 'e.g. Direct CN Domains',
                       ),
-                      style: const TextStyle(
-                          fontFamily: AppTheme.monoFont, fontSize: 12),
                     ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: urlCtrl,
-                      decoration: InputDecoration(
-                        labelText: s.isZh
-                            ? '或直接填远程 .srs URL（可选）'
-                            : 'Or Remote .srs URL (optional)',
-                        hintText:
-                            'https://raw.githubusercontent.com/.../geosite-cn.srs',
-                      ),
-                      style: const TextStyle(
-                          fontFamily: AppTheme.monoFont, fontSize: 12),
-                    ),
-                  ] else if (matchType != RouteMatchType.ipIsPrivate)
-                    TextField(
-                      controller: valuesCtrl,
-                      maxLines: 4,
-                      minLines: 2,
-                      decoration: InputDecoration(
-                        labelText: s.matchValues,
-                        hintText: switch (matchType) {
-                          RouteMatchType.port => '443\n8080',
-                          RouteMatchType.portRange => '1000:2000\n443:443',
-                          RouteMatchType.network => 'udp\ntcp',
-                          RouteMatchType.clashMode => 'direct',
-                          RouteMatchType.ipCidr ||
-                          RouteMatchType.sourceIpCidr =>
-                            '10.0.0.0/8\n192.168.0.0/16',
-                          RouteMatchType.protocol => 'quic\nbittorrent',
-                          RouteMatchType.domainRegex => r'^ad\..*',
-                          RouteMatchType.processName => 'chrome.exe\ncode.exe',
-                          RouteMatchType.processPath =>
-                            r'C:\Program Files\App\app.exe',
-                          _ => 'example.com\ngoogle.com',
-                        },
-                      ),
-                      style: const TextStyle(
-                          fontFamily: AppTheme.monoFont, fontSize: 12),
-                    ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(s.invertMatch,
-                        style: const TextStyle(fontSize: 13)),
-                    value: invert,
-                    onChanged: (v) => setDlgState(() => invert = v),
-                  ),
-                  const SizedBox(height: 6),
-                  DropdownButtonFormField<RouteRuleAction>(
-                    initialValue: action,
-                    decoration: InputDecoration(labelText: s.ruleAction),
-                    items: RouteRuleAction.values
-                        .map((a) => DropdownMenuItem(
-                              value: a,
-                              child: Text(a.label(isZh: s.isZh)),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setDlgState(() => action = v);
-                    },
-                  ),
-                  if (action == RouteRuleAction.reject) ...[
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: rejectMethod,
-                      decoration: InputDecoration(
-                        labelText: s.isZh ? '拒绝方式 (method)' : 'Reject Method',
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                            value: 'default', child: Text('default (RST/ICMP)')),
-                        DropdownMenuItem(value: 'drop', child: Text('drop')),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setDlgState(() => rejectMethod = v);
-                      },
-                    ),
-                  ],
-                  if (action == RouteRuleAction.resolve) ...[
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: resolveStrategy,
-                      decoration: InputDecoration(
-                        labelText:
-                            s.isZh ? '解析策略 (strategy)' : 'Resolve Strategy',
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                            value: 'prefer_ipv4', child: Text('prefer_ipv4')),
-                        DropdownMenuItem(
-                            value: 'ipv4_only', child: Text('ipv4_only')),
-                        DropdownMenuItem(
-                            value: 'prefer_ipv6', child: Text('prefer_ipv6')),
-                        DropdownMenuItem(
-                            value: 'ipv6_only', child: Text('ipv6_only')),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setDlgState(() => resolveStrategy = v);
-                      },
-                    ),
-                  ],
-                  if (action == RouteRuleAction.group) ...[
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: groups.any((g) => g.id == targetGroupId)
-                          ? targetGroupId
-                          : (groups.isNotEmpty ? groups.first.id : null),
-                      decoration: InputDecoration(labelText: s.targetGroup),
-                      items: groups
-                          .map((g) => DropdownMenuItem(
-                                value: g.id,
-                                child: Text('${g.name} (${g.nodes.length})'),
+                    DropdownButtonFormField<RouteMatchType>(
+                      initialValue: matchType,
+                      decoration: InputDecoration(labelText: s.matchType),
+                      items: allowedTypes
+                          .map((t) => DropdownMenuItem(
+                                value: t,
+                                child: Text(t.label(isZh: s.isZh)),
                               ))
                           .toList(),
-                      onChanged: (v) => setDlgState(() => targetGroupId = v),
+                      onChanged: (v) {
+                        if (v != null) setDlgState(() => matchType = v);
+                      },
                     ),
-                  ],
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: remarkCtrl,
-                    decoration: InputDecoration(labelText: s.ruleRemark),
-                  ),
-                  if (error != null) ...[
-                    const SizedBox(height: 8),
-                    Text(error!,
+                    if (matchType == RouteMatchType.processName) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.accentAmber.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AppTheme.accentAmber.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.info_outline_rounded,
+                              size: 16,
+                              color: AppTheme.accentAmber,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                s.isZh
+                                    ? '仅在 Windows TUN 模式下生效（系统代理模式无法识别进程名）'
+                                    : 'Applies in Windows TUN mode only (System Proxy cannot match process names)',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (!isLegacyType) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest
+                              .withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (helper.isNotEmpty)
+                              Text(
+                                helper,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                            if (chips.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    s.isZh ? '点击填入示例：' : 'Quick examples:',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  for (final chip in chips)
+                                    ActionChip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(
+                                        chip,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontFamily: AppTheme.monoFont,
+                                        ),
+                                      ),
+                                      onPressed: () {
+                                        final lines = valuesCtrl.text
+                                            .split(RegExp(r'[\r\n,;]+'))
+                                            .map((e) => e.trim())
+                                            .where((e) => e.isNotEmpty)
+                                            .toList();
+                                        if (!lines.contains(chip)) {
+                                          lines.add(chip);
+                                          valuesCtrl.text = lines.join('\n');
+                                        }
+                                      },
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: valuesCtrl,
+                        maxLines: 4,
+                        minLines: 2,
+                        decoration: InputDecoration(
+                          labelText: s.matchValues,
+                          hintText: matchType.exampleHint(isZh: s.isZh),
+                          alignLabelWithHint: true,
+                        ),
                         style: const TextStyle(
-                            color: AppTheme.accentRed, fontSize: 12)),
+                          fontFamily: AppTheme.monoFont,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ] else ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        s.isZh
+                            ? '此为内置规则（${existing?.summary() ?? ''}），仅可调整名称、开关或动作。'
+                            : 'Built-in rule (${existing?.summary() ?? ''}). You can edit its name, status, or action.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<RouteRuleAction>(
+                      initialValue: action,
+                      decoration: InputDecoration(labelText: s.ruleAction),
+                      items: RouteRuleAction.editableActions
+                          .map((a) => DropdownMenuItem(
+                                value: a,
+                                child: Text(a.label(isZh: s.isZh)),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setDlgState(() => action = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: remarkCtrl,
+                      decoration: InputDecoration(labelText: s.ruleRemark),
+                    ),
+                    if (error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        error!,
+                        style: const TextStyle(
+                          color: AppTheme.accentRed,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(s.cancel),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final name = nameCtrl.text.trim().isEmpty
-                    ? matchType.label(isZh: s.isZh)
-                    : nameCtrl.text.trim();
-                final values = valuesCtrl.text
-                    .split(RegExp(r'[\r\n,;]+'))
-                    .map((e) => e.trim())
-                    .where((e) => e.isNotEmpty)
-                    .toList();
-                final rsTags = tagsCtrl.text
-                    .split(RegExp(r'[\r\n,;]+'))
-                    .map((e) => e.trim())
-                    .where((e) => e.isNotEmpty)
-                    .toList();
-                final rsUrl = urlCtrl.text.trim();
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(s.cancel),
+              ),
+              FilledButton(
+                onPressed: () async {
+                  final name = nameCtrl.text.trim().isEmpty
+                      ? matchType.label(isZh: s.isZh)
+                      : nameCtrl.text.trim();
+                  final values = valuesCtrl.text
+                      .split(RegExp(r'[\r\n,;]+'))
+                      .map((e) => e.trim())
+                      .where((e) => e.isNotEmpty)
+                      .toList();
 
-                if (matchType == RouteMatchType.ruleSet &&
-                    rsTags.isEmpty &&
-                    rsUrl.isEmpty) {
-                  setDlgState(() => error = 'Provide Rule-Set tag or URL');
-                  return;
-                }
-                if (matchType != RouteMatchType.ipIsPrivate &&
-                    matchType != RouteMatchType.ruleSet &&
-                    values.isEmpty) {
-                  setDlgState(() => error = 'At least one value is required');
-                  return;
-                }
-                if (action == RouteRuleAction.group && groups.isEmpty) {
-                  setDlgState(
-                      () => error = 'Create a subscription group first');
-                  return;
-                }
+                  if (!isLegacyType && values.isEmpty) {
+                    setDlgState(
+                      () => error = s.isZh
+                          ? '请至少填写一个匹配值'
+                          : 'At least one value is required',
+                    );
+                    return;
+                  }
 
-                final rule = RouteRule(
-                  id: existing?.id ??
-                      'rule_${DateTime.now().microsecondsSinceEpoch}',
-                  name: name,
-                  enabled: existing?.enabled ?? true,
-                  matchType: matchType,
-                  values: matchType == RouteMatchType.ipIsPrivate ||
-                          matchType == RouteMatchType.ruleSet
-                      ? const []
-                      : values,
-                  action: action,
-                  targetGroupId:
-                      action == RouteRuleAction.group ? targetGroupId : null,
-                  ruleSetTags:
-                      matchType == RouteMatchType.ruleSet ? rsTags : const [],
-                  ruleSetUrl: matchType == RouteMatchType.ruleSet &&
-                          rsUrl.isNotEmpty
-                      ? rsUrl
-                      : null,
-                  invert: invert,
-                  rejectMethod:
-                      action == RouteRuleAction.reject && rejectMethod == 'drop'
-                          ? 'drop'
-                          : null,
-                  resolveStrategy: action == RouteRuleAction.resolve
-                      ? resolveStrategy
-                      : null,
-                  remark: remarkCtrl.text.trim().isEmpty
-                      ? null
-                      : remarkCtrl.text.trim(),
-                );
+                  final rule = RouteRule(
+                    id: existing?.id ??
+                        'rule_${DateTime.now().microsecondsSinceEpoch}',
+                    name: name,
+                    enabled: existing?.enabled ?? true,
+                    matchType: matchType,
+                    values: isLegacyType ? (existing?.values ?? const []) : values,
+                    action: action,
+                    ruleSetTags:
+                        isLegacyType ? (existing?.ruleSetTags ?? const []) : const [],
+                    ruleSetUrl: isLegacyType ? existing?.ruleSetUrl : null,
+                    remark: remarkCtrl.text.trim().isEmpty
+                        ? null
+                        : remarkCtrl.text.trim(),
+                  );
 
-                final notifier = ref.read(settingsProvider.notifier);
-                if (existing == null) {
-                  await notifier.addRouteRule(rule);
-                } else {
-                  await notifier.updateRouteRule(rule);
-                }
-                _markDirtyIfConnected();
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: Text(s.save),
-            ),
-          ],
-        ),
+                  final notifier = ref.read(settingsProvider.notifier);
+                  if (existing == null) {
+                    await notifier.addRouteRule(rule);
+                  } else {
+                    await notifier.updateRouteRule(rule);
+                  }
+                  _markDirtyIfConnected();
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                child: Text(s.save),
+              ),
+            ],
+          );
+        },
       ),
     );
     nameCtrl.dispose();
     valuesCtrl.dispose();
-    urlCtrl.dispose();
-    tagsCtrl.dispose();
     remarkCtrl.dispose();
   }
 

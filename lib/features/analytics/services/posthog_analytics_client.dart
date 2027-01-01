@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/config/app_build_info.dart';
@@ -20,9 +21,11 @@ class PostHogAnalyticsClient {
     this.projectId = AppBuildInfo.posthogProjectId,
     this.projectToken = AppBuildInfo.posthogProjectToken,
     this.publicBaseUrl = AppBuildInfo.posthogPublicBaseUrl,
+    this.hkRelayBaseUrl = AppBuildInfo.posthogHkRelayBaseUrl,
+    this.localProxyPortResolver,
     http.Client? client,
-  })  : proxyBaseUrl =
-            (proxyBaseUrl ?? AppBuildInfo.analyticsProxyUrl).replaceAll(RegExp(r'/+$'), ''),
+  })  : proxyBaseUrl = (proxyBaseUrl ?? AppBuildInfo.analyticsProxyUrl)
+            .replaceAll(RegExp(r'/+$'), ''),
         _client = client;
 
   final String proxyBaseUrl;
@@ -30,7 +33,40 @@ class PostHogAnalyticsClient {
   final String projectId;
   final String projectToken;
   final String publicBaseUrl;
+  final String hkRelayBaseUrl;
+  final int? Function()? localProxyPortResolver;
   final http.Client? _client;
+
+  http.Client _buildHttpClient({int? localProxyPort}) {
+    if (_client != null) return _client;
+    if (localProxyPort != null && localProxyPort > 0) {
+      final io = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 6)
+        ..findProxy = (_) => 'PROXY 127.0.0.1:$localProxyPort';
+      return IOClient(io);
+    }
+    return http.Client();
+  }
+
+  List<int?> _transportAttempts() {
+    if (_client != null) return const [null];
+    final port = localProxyPortResolver?.call();
+    if (port != null && port > 0) {
+      // Try through connected local proxy first (workers.dev can be blocked directly in CN).
+      return [port, null];
+    }
+    return const [null];
+  }
+
+  Map<String, dynamic>? _tryDecodeJsonMap(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return null;
+  }
 
   static const String _distinctIdKey = 'ph_stateless_did_sin_box_ui';
   static const String _dismissedSurveysKey = 'ph_dismissed_surveys_sin_box_ui';
@@ -116,64 +152,74 @@ class PostHogAnalyticsClient {
     String? currentUrl,
   }) async {
     if (proxyBaseUrl.isEmpty) return false;
-    final c = _client ?? http.Client();
-    final shouldClose = _client == null;
-    try {
-      final did = await getDistinctId();
-      final payload = buildCapturePayload(
-        event: event,
-        distinctId: did,
-        properties: properties,
-        currentUrl: currentUrl,
-      );
-      final res = await c
-          .post(
-            Uri.parse('$proxyBaseUrl/api/capture'),
-            headers: {
-              'Content-Type': 'application/json',
-              if (projectId.isNotEmpty) 'X-Project-Id': projectId,
-            },
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 6));
-      return res.statusCode >= 200 && res.statusCode < 300;
-    } catch (_) {
-      return false;
-    } finally {
-      if (shouldClose) c.close();
+    final did = await getDistinctId();
+    final payload = buildCapturePayload(
+      event: event,
+      distinctId: did,
+      properties: properties,
+      currentUrl: currentUrl,
+    );
+    final body = jsonEncode(payload);
+    for (final proxyPort in _transportAttempts()) {
+      final c = _buildHttpClient(localProxyPort: proxyPort);
+      final shouldClose = _client == null;
+      try {
+        final res = await c
+            .post(
+              Uri.parse('$proxyBaseUrl/api/capture'),
+              headers: {
+                'Content-Type': 'application/json',
+                if (projectId.isNotEmpty) 'X-Project-Id': projectId,
+              },
+              body: body,
+            )
+            .timeout(const Duration(seconds: 6));
+        if (res.statusCode >= 200 && res.statusCode < 300) return true;
+      } catch (_) {
+        continue;
+      } finally {
+        if (shouldClose) c.close();
+      }
     }
+    return false;
   }
 
   Future<List<SurveyDefinition>> getActiveSurveys() async {
-    final c = _client ?? http.Client();
-    final shouldClose = _client == null;
+    final encodedApp = Uri.encodeQueryComponent(appId);
     final candidates = <String>[
       if (proxyBaseUrl.isNotEmpty)
-        '$proxyBaseUrl/api/surveys/active?app_id=${Uri.encodeQueryComponent(appId)}',
-      '$publicBaseUrl/api/surveys/active?app_id=${Uri.encodeQueryComponent(appId)}',
+        '$proxyBaseUrl/api/surveys/active?app_id=$encodedApp',
+      if (hkRelayBaseUrl.trim().isNotEmpty)
+        '${hkRelayBaseUrl.replaceAll(RegExp(r'/+$'), '')}/api/surveys/active?app_id=$encodedApp',
+      '$publicBaseUrl/api/surveys/active?app_id=$encodedApp',
     ];
-    try {
-      for (final url in candidates) {
-        try {
-          final res = await c
-              .get(Uri.parse(url))
-              .timeout(const Duration(seconds: 8));
-          if (res.statusCode != 200) continue;
-          final data = jsonDecode(res.body);
-          if (data is Map && data['surveys'] is List) {
-            return (data['surveys'] as List)
-                .whereType<Map>()
-                .map((e) => SurveyDefinition.fromJson(Map<String, dynamic>.from(e)))
-                .toList();
+    for (final proxyPort in _transportAttempts()) {
+      final c = _buildHttpClient(localProxyPort: proxyPort);
+      final shouldClose = _client == null;
+      try {
+        for (final url in candidates) {
+          try {
+            final res = await c
+                .get(Uri.parse(url))
+                .timeout(const Duration(seconds: 8));
+            if (res.statusCode != 200) continue;
+            final data = _tryDecodeJsonMap(res.body);
+            if (data != null && data['surveys'] is List) {
+              return (data['surveys'] as List)
+                  .whereType<Map>()
+                  .map((e) =>
+                      SurveyDefinition.fromJson(Map<String, dynamic>.from(e)))
+                  .toList();
+            }
+          } catch (_) {
+            continue;
           }
-        } catch (_) {
-          continue;
         }
+      } finally {
+        if (shouldClose) c.close();
       }
-      return const [];
-    } finally {
-      if (shouldClose) c.close();
     }
+    return const [];
   }
 
   Future<SurveySubmissionResult> submitSurveyResponse({
@@ -189,46 +235,58 @@ class PostHogAnalyticsClient {
         message: 'Analytics proxy URL is not configured.',
       );
     }
-    final c = _client ?? http.Client();
-    final shouldClose = _client == null;
-    try {
-      final did = await getDistinctId();
-      final body = {
-        'app_id': survey.appId.isNotEmpty ? survey.appId : appId,
-        'survey_id': survey.id,
-        'title': ?title,
-        'priority': ?priority,
-        'responses': responses,
-        'distinct_id': did,
-        'current_url': 'app://$appId/survey',
-        'metadata': {
-          'app_version': AppBuildInfo.appVersion,
-          'platform': Platform.operatingSystem,
-          ...metadata,
-        },
-      };
-      final res = await c
-          .post(
-            Uri.parse('$proxyBaseUrl/api/surveys/responses'),
-            headers: {
-              'Content-Type': 'application/json',
-              if (projectId.isNotEmpty) 'X-Project-Id': projectId,
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 10));
-      final decoded = jsonDecode(res.body);
-      if (res.statusCode >= 200 && res.statusCode < 300 && decoded is Map) {
-        return SurveySubmissionResult.fromJson(Map<String, dynamic>.from(decoded));
+    final did = await getDistinctId();
+    final body = jsonEncode({
+      'app_id': survey.appId.isNotEmpty ? survey.appId : appId,
+      'survey_id': survey.id,
+      'title': ?title,
+      'priority': ?priority,
+      'responses': responses,
+      'distinct_id': did,
+      'current_url': 'app://$appId/survey',
+      'metadata': {
+        'app_version': AppBuildInfo.appVersion,
+        'platform': Platform.operatingSystem,
+        ...metadata,
+      },
+    });
+
+    String? lastError;
+    for (final proxyPort in _transportAttempts()) {
+      final c = _buildHttpClient(localProxyPort: proxyPort);
+      final shouldClose = _client == null;
+      try {
+        final res = await c
+            .post(
+              Uri.parse('$proxyBaseUrl/api/surveys/responses'),
+              headers: {
+                'Content-Type': 'application/json',
+                if (projectId.isNotEmpty) 'X-Project-Id': projectId,
+              },
+              body: body,
+            )
+            .timeout(const Duration(seconds: 12));
+        final decoded = _tryDecodeJsonMap(res.body);
+        if (res.statusCode >= 200 && res.statusCode < 300 && decoded != null) {
+          return SurveySubmissionResult.fromJson(decoded);
+        }
+        final errMsg = decoded?['error']?.toString() ?? 'HTTP ${res.statusCode}';
+        // Do not retry on explicit 4xx client errors.
+        if (res.statusCode >= 400 && res.statusCode < 500) {
+          return SurveySubmissionResult(ok: false, message: errMsg);
+        }
+        lastError = errMsg;
+      } catch (e) {
+        lastError = e.toString();
+      } finally {
+        if (shouldClose) c.close();
       }
-      final errMsg = decoded is Map
-          ? (decoded['error']?.toString() ?? 'HTTP ${res.statusCode}')
-          : 'HTTP ${res.statusCode}';
-      return SurveySubmissionResult(ok: false, message: errMsg);
-    } catch (e) {
-      return SurveySubmissionResult(ok: false, message: e.toString());
-    } finally {
-      if (shouldClose) c.close();
     }
+
+    final isConnected = (localProxyPortResolver?.call() ?? 0) > 0;
+    final hint = isConnected
+        ? '反馈服务请求失败（已尝试代理与直连）：${lastError ?? '网络超时'}'
+        : '无法连接反馈服务（可能当前网络无法直连 workers.dev，建议先连接代理节点后重试）：${lastError ?? '网络超时'}';
+    return SurveySubmissionResult(ok: false, message: hint);
   }
 }

@@ -15,6 +15,12 @@ enum RouteMatchType {
   ipIsPrivate,
   ruleSet;
 
+  static const List<RouteMatchType> editableTypes = [
+    RouteMatchType.domainSuffix,
+    RouteMatchType.ipCidr,
+    RouteMatchType.processName,
+  ];
+
   static RouteMatchType fromString(String? value) {
     return RouteMatchType.values.firstWhere(
       (e) => e.name == value,
@@ -28,19 +34,72 @@ enum RouteMatchType {
       RouteMatchType.domain => isZh ? '完整域名' : 'Domain',
       RouteMatchType.domainKeyword => isZh ? '域名关键词' : 'Domain Keyword',
       RouteMatchType.domainRegex => isZh ? '域名正则' : 'Domain Regex',
-      RouteMatchType.ipCidr => 'IP CIDR',
+      RouteMatchType.ipCidr => isZh ? 'CIDR IP 段' : 'CIDR IP',
       RouteMatchType.sourceIpCidr => isZh ? '源 IP CIDR' : 'Source IP CIDR',
       RouteMatchType.port => isZh ? '目标端口' : 'Port',
       RouteMatchType.portRange => isZh ? '端口范围' : 'Port Range',
       RouteMatchType.network => isZh ? '网络 (tcp/udp)' : 'Network (tcp/udp)',
       RouteMatchType.protocol => isZh ? '协议' : 'Protocol',
-      RouteMatchType.processName => isZh ? '进程名 (Win)' : 'Process (Win)',
+      RouteMatchType.processName =>
+        isZh ? '进程名（仅 TUN 模式）' : 'Process Name (TUN Only)',
       RouteMatchType.processPath => isZh ? '进程路径 (Win)' : 'Process Path',
       RouteMatchType.clashMode => isZh ? '模式 (clash_mode)' : 'Clash Mode',
       RouteMatchType.ipIsPrivate => isZh ? '私有/局域网 IP' : 'Private / LAN IP',
       RouteMatchType.ruleSet => isZh ? '规则集 (rule_set)' : 'Rule-Set',
     };
   }
+
+  String exampleHint({required bool isZh}) {
+    return switch (this) {
+      RouteMatchType.domainSuffix => isZh
+          ? '每行一个域名后缀（无需开头点号）\n示例：cn\nbaidu.com\nopenai.com'
+          : 'One domain suffix per line\nExample: cn\nbaidu.com\nopenai.com',
+      RouteMatchType.ipCidr => isZh
+          ? '每行一个 IPv4/IPv6 CIDR 网段\n示例：192.168.0.0/16\n10.0.0.0/8\n1.1.1.0/24'
+          : 'One CIDR block per line\nExample: 192.168.0.0/16\n10.0.0.0/8',
+      RouteMatchType.processName => isZh
+          ? '每行一个程序可执行文件名（仅 Windows TUN 模式生效）\n示例：chrome.exe\ncode.exe\ncurl.exe'
+          : 'One executable name per line (Windows TUN mode only)\nExample: chrome.exe\ncode.exe',
+      _ => isZh ? '每行一个匹配值' : 'One value per line',
+    };
+  }
+
+  String helperText({required bool isZh}) {
+    return switch (this) {
+      RouteMatchType.domainSuffix => isZh
+          ? '匹配该域名及所有子域名（如填 google.com 会同时匹配 www.google.com）。'
+          : 'Matches the domain and all its subdomains (e.g. google.com matches www.google.com).',
+      RouteMatchType.ipCidr => isZh
+          ? '匹配指定网段内的目标 IP，支持 IPv4 与 IPv6（如 192.168.0.0/16 或 2001:db8::/32）。'
+          : 'Matches destination IPs inside IPv4/IPv6 CIDR blocks.',
+      RouteMatchType.processName => isZh
+          ? '仅在 Windows TUN 模式下识别发起连接的程序名（如 chrome.exe），系统代理模式不支持进程识别。'
+          : 'Matches app executable names in Windows TUN mode only.',
+      _ => '',
+    };
+  }
+
+  List<String> get exampleChips => switch (this) {
+        RouteMatchType.domainSuffix => const [
+            'cn',
+            'baidu.com',
+            'openai.com',
+            'github.com',
+          ],
+        RouteMatchType.ipCidr => const [
+            '192.168.0.0/16',
+            '10.0.0.0/8',
+            '172.16.0.0/12',
+            '1.1.1.0/24',
+          ],
+        RouteMatchType.processName => const [
+            'chrome.exe',
+            'code.exe',
+            'msedge.exe',
+            'curl.exe',
+          ],
+        _ => const [],
+      };
 }
 
 enum RouteRuleAction {
@@ -51,6 +110,12 @@ enum RouteRuleAction {
   hijackDns,
   sniff,
   resolve;
+
+  static const List<RouteRuleAction> editableActions = [
+    RouteRuleAction.proxy,
+    RouteRuleAction.direct,
+    RouteRuleAction.reject,
+  ];
 
   static RouteRuleAction fromString(String? value) {
     return RouteRuleAction.values.firstWhere(
@@ -404,23 +469,6 @@ class RouteRulePresets {
 
   static List<RouteRule> catalog({required bool isZh}) => [
         RouteRule(
-          id: bypassLanId,
-          name: isZh ? '绕过局域网与私有 IP' : 'Bypass Private / LAN IPs',
-          enabled: true,
-          matchType: RouteMatchType.ipIsPrivate,
-          action: RouteRuleAction.direct,
-          remark: isZh ? '局域网地址直连' : 'Keep private ranges direct',
-        ),
-        RouteRule(
-          id: 'preset_block_quic',
-          name: isZh ? '拦截 QUIC (UDP 443)' : 'Block QUIC / UDP 443',
-          enabled: true,
-          matchType: RouteMatchType.protocol,
-          values: const ['quic'],
-          action: RouteRuleAction.reject,
-          remark: isZh ? '强制回退 HTTP/2 提升稳定性' : 'Fallback to TCP/HTTP2',
-        ),
-        RouteRule(
           id: 'preset_direct_cn',
           name: isZh ? '常用国内域名直连' : 'Direct China Common Domains',
           enabled: true,
@@ -435,10 +483,11 @@ class RouteRulePresets {
             'aliyun.com',
           ],
           action: RouteRuleAction.direct,
+          remark: isZh ? '域名后缀直连示例' : 'Domain suffix direct example',
         ),
         RouteRule(
           id: 'preset_proxy_ai_dev',
-          name: isZh ? 'AI 与开发服务走代理' : 'Proxy AI & Dev Services',
+          name: isZh ? 'AI 与开发域名走代理' : 'Proxy AI & Dev Domains',
           enabled: true,
           matchType: RouteMatchType.domainSuffix,
           values: const [
@@ -451,36 +500,66 @@ class RouteRulePresets {
             'googleapis.com',
           ],
           action: RouteRuleAction.proxy,
+          remark: isZh ? '域名后缀代理示例' : 'Domain suffix proxy example',
         ),
         RouteRule(
           id: 'preset_block_ads',
-          name: isZh ? '拦截常见广告关键词' : 'Block Common Ads',
+          name: isZh ? '常见广告域名拦截' : 'Block Common Ad Domains',
           enabled: true,
-          matchType: RouteMatchType.domainKeyword,
-          values: const ['doubleclick', 'googlesyndication', 'adservice'],
+          matchType: RouteMatchType.domainSuffix,
+          values: const [
+            'doubleclick.net',
+            'googlesyndication.com',
+            'googleadservices.com',
+          ],
           action: RouteRuleAction.reject,
+          remark: isZh ? '域名后缀拦截示例' : 'Domain suffix reject example',
         ),
         RouteRule(
-          id: 'preset_rs_geosite_cn',
-          name: isZh ? '远程规则集：GeoSite CN' : 'Remote Rule-Set: GeoSite CN',
+          id: 'preset_lan_cidr_direct',
+          name: isZh ? '局域网 / 内网 CIDR 直连' : 'Direct LAN / Private CIDRs',
           enabled: true,
-          matchType: RouteMatchType.ruleSet,
-          ruleSetUrl:
-              'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
+          matchType: RouteMatchType.ipCidr,
+          values: const [
+            '10.0.0.0/8',
+            '172.16.0.0/12',
+            '192.168.0.0/16',
+          ],
           action: RouteRuleAction.direct,
-          remark: isZh ? '每日自动更新 .srs' : 'Auto-updates daily (.srs)',
+          remark: isZh ? 'CIDR IP 段直连示例' : 'CIDR IP direct example',
         ),
         RouteRule(
-          id: 'preset_rs_geosite_ads',
+          id: 'preset_tun_browsers_proxy',
           name: isZh
-              ? '远程规则集：GeoSite 广告'
-              : 'Remote Rule-Set: GeoSite Ads',
+              ? 'TUN 进程示例：浏览器与 IDE 走代理'
+              : 'TUN Process: Browsers & IDE via Proxy',
           enabled: true,
-          matchType: RouteMatchType.ruleSet,
-          ruleSetUrl:
-              'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs',
-          action: RouteRuleAction.reject,
-          remark: isZh ? '每日自动更新 .srs' : 'Auto-updates daily (.srs)',
+          matchType: RouteMatchType.processName,
+          values: const [
+            'chrome.exe',
+            'msedge.exe',
+            'code.exe',
+          ],
+          action: RouteRuleAction.proxy,
+          remark: isZh
+              ? '仅 Windows TUN 模式生效'
+              : 'Windows TUN mode only',
+        ),
+        RouteRule(
+          id: 'preset_tun_local_direct',
+          name: isZh
+              ? 'TUN 进程示例：本地/命令行程序直连'
+              : 'TUN Process: Local Apps Direct',
+          enabled: true,
+          matchType: RouteMatchType.processName,
+          values: const [
+            'curl.exe',
+            'wechat.exe',
+          ],
+          action: RouteRuleAction.direct,
+          remark: isZh
+              ? '仅 Windows TUN 模式生效'
+              : 'Windows TUN mode only',
         ),
       ];
 }

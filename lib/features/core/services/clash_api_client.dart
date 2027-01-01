@@ -21,6 +21,8 @@ class ActiveConnection {
     required this.download,
     required this.rule,
     required this.start,
+    this.process = '',
+    this.processPath = '',
   });
 
   final String id;
@@ -31,6 +33,24 @@ class ActiveConnection {
   final int download;
   final String rule;
   final DateTime? start;
+  final String process;
+  final String processPath;
+
+  /// True when traffic routes through a proxy outbound rather than direct/dns/block.
+  bool get isProxied {
+    if (chains.isEmpty) return false;
+    return !chains.any((c) {
+      final low = c.trim().toLowerCase();
+      return low == 'direct' || low == 'dns' || low == 'block' || low == 'reject';
+    });
+  }
+
+  static String _extractProcessName(String rawPath) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) return '';
+    final parts = trimmed.split(RegExp(r'[\\/]'));
+    return parts.isNotEmpty ? parts.last.trim() : trimmed;
+  }
 
   factory ActiveConnection.fromJson(Map<String, dynamic> json) {
     final metadata = Map<String, dynamic>.from(json['metadata'] as Map? ?? const {});
@@ -39,6 +59,13 @@ class ActiveConnection {
         : (metadata['destinationIP'] ?? '').toString();
     final port = (metadata['destinationPort'] ?? '').toString();
     final fullHost = port.isNotEmpty && host.isNotEmpty ? '$host:$port' : host;
+    final procPath =
+        (metadata['processPath'] ?? metadata['process_path'] ?? '').toString().trim();
+    var procName =
+        (metadata['process'] ?? metadata['processName'] ?? '').toString().trim();
+    if (procName.isEmpty && procPath.isNotEmpty) {
+      procName = _extractProcessName(procPath);
+    }
     return ActiveConnection(
       id: (json['id'] ?? '').toString(),
       host: fullHost.isEmpty ? 'unknown' : fullHost,
@@ -48,6 +75,8 @@ class ActiveConnection {
       download: (json['download'] as num?)?.toInt() ?? 0,
       rule: (json['rule'] ?? '').toString(),
       start: DateTime.tryParse((json['start'] ?? '').toString()),
+      process: procName,
+      processPath: procPath,
     );
   }
 }

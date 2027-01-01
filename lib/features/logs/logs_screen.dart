@@ -223,38 +223,77 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
                       color: cs.outlineVariant.withValues(alpha: 0.45),
                     ),
                   ),
-                  child: ListView.builder(
-                    controller: _scrollCtrl,
-                    itemCount: filteredLogs.length,
-                    itemBuilder: (context, idx) {
-                      final e = filteredLogs[idx];
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: RichText(
-                          text: TextSpan(
-                            style: TextStyle(
-                              fontFamily: AppTheme.monoFont,
-                              fontSize: 12,
-                              color: cs.onSurface,
-                            ),
+                  child: SelectionArea(
+                    child: ListView.builder(
+                      controller: _scrollCtrl,
+                      itemCount: filteredLogs.length,
+                      itemBuilder: (context, idx) {
+                        final e = filteredLogs[idx];
+                        final lineText =
+                            '[${fmt.format(e.timestamp)}] [${e.level}] ${e.message}';
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              TextSpan(
-                                text: '${fmt.format(e.timestamp)} ',
-                                style: TextStyle(color: cs.onSurfaceVariant),
-                              ),
-                              TextSpan(
-                                text: '[${e.level.toUpperCase()}] ',
-                                style: TextStyle(
-                                  color: _levelColor(e.level),
-                                  fontWeight: FontWeight.w700,
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(
+                                    style: TextStyle(
+                                      fontFamily: AppTheme.monoFont,
+                                      fontSize: 12,
+                                      color: cs.onSurface,
+                                    ),
+                                    children: [
+                                      TextSpan(
+                                        text: '${fmt.format(e.timestamp)} ',
+                                        style: TextStyle(
+                                          color: cs.onSurfaceVariant,
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: '[${e.level.toUpperCase()}] ',
+                                        style: TextStyle(
+                                          color: _levelColor(e.level),
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      TextSpan(text: e.message),
+                                    ],
+                                  ),
                                 ),
                               ),
-                              TextSpan(text: e.message),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 24,
+                                  minHeight: 20,
+                                ),
+                                tooltip: s.isZh ? '复制该行' : 'Copy line',
+                                icon: Icon(
+                                  Icons.copy_rounded,
+                                  size: 13,
+                                  color: cs.onSurfaceVariant
+                                      .withValues(alpha: 0.7),
+                                ),
+                                onPressed: () {
+                                  Clipboard.setData(
+                                    ClipboardData(text: lineText),
+                                  );
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      duration: const Duration(seconds: 1),
+                                      content: Text(s.copied),
+                                    ),
+                                  );
+                                },
+                              ),
                             ],
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 ),
               ),
@@ -269,54 +308,89 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
                     style: TextStyle(color: cs.onSurfaceVariant),
                   ),
                 )
-              : ListView.separated(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: _connections.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, idx) {
-                    final c = _connections[idx];
-                    return Card(
-                      child: ListTile(
-                        title: Text(
-                          c.host,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: AppTheme.monoFont,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
+              : SelectionArea(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: _connections.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (context, idx) {
+                      final c = _connections[idx];
+                      return Card(
+                        child: ListTile(
+                          title: Row(
+                            children: [
+                              if (c.process.isNotEmpty) ...[
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: (c.isProxied
+                                            ? AppTheme.primaryIndigo
+                                            : AppTheme.primaryEmerald)
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    c.process,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontFamily: AppTheme.monoFont,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.isProxied
+                                          ? AppTheme.primaryIndigo
+                                          : AppTheme.primaryEmerald,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  c.host,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontFamily: AppTheme.monoFont,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          subtitle: Text(
+                            '${c.network} · ${c.chains.join(' → ')}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          trailing: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                '↑ ${formatBytes(c.upload)}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontFamily: AppTheme.monoFont,
+                                ),
+                              ),
+                              Text(
+                                '↓ ${formatBytes(c.download)}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontFamily: AppTheme.monoFont,
+                                  color: AppTheme.primaryEmerald,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        subtitle: Text(
-                          '${c.network} · ${c.chains.join(' → ')}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        trailing: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              '↑ ${formatBytes(c.upload)}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontFamily: AppTheme.monoFont,
-                              ),
-                            ),
-                            Text(
-                              '↓ ${formatBytes(c.download)}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontFamily: AppTheme.monoFont,
-                                color: AppTheme.primaryEmerald,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
 
           // 3. Config JSON Preview

@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sin_box_ui/features/config/services/singbox_config_generator.dart';
+import 'package:sin_box_ui/features/core/services/clash_api_client.dart';
 import 'package:sin_box_ui/features/core/services/core_engine.dart';
+import 'package:sin_box_ui/features/diagnostics/diagnostics_service.dart';
 import 'package:sin_box_ui/features/profile/models/proxy_node.dart';
 import 'package:sin_box_ui/features/profile/services/uri_parser.dart';
 import 'package:sin_box_ui/features/routing/models/route_rule.dart';
@@ -302,6 +304,202 @@ void main() {
       expect(conn.diagnosticPromptNonce, 1);
       expect(conn.diagnosticPromptReason, contains('DeadNode'));
       expect(engine.stopCalls, greaterThanOrEqualTo(1));
+    });
+  });
+
+  group('Simplified 3-Type / 3-Action Route Rules, TUN Process & User Diagnostics', () {
+    test('exposes exactly 3 editable match types with examples and 3 actions', () {
+      expect(
+        RouteMatchType.editableTypes,
+        equals([
+          RouteMatchType.domainSuffix,
+          RouteMatchType.ipCidr,
+          RouteMatchType.processName,
+        ]),
+      );
+      for (final t in RouteMatchType.editableTypes) {
+        expect(t.exampleChips, isNotEmpty);
+        expect(t.exampleHint(isZh: true), isNotEmpty);
+        expect(t.helperText(isZh: true), isNotEmpty);
+      }
+      expect(
+        RouteRuleAction.editableActions,
+        equals([
+          RouteRuleAction.proxy,
+          RouteRuleAction.direct,
+          RouteRuleAction.reject,
+        ]),
+      );
+      final presets = RouteRulePresets.catalog(isZh: true);
+      expect(presets, isNotEmpty);
+      for (final p in presets) {
+        expect(RouteMatchType.editableTypes, contains(p.matchType));
+        expect(RouteRuleAction.editableActions, contains(p.action));
+      }
+    });
+
+    test('emits route.find_process in Windows TUN mode and passes sing-box check', () async {
+      final node = makeNode('HK-TUN');
+      final profile = ProxyProfile(
+        id: 'p_tun',
+        name: 'TUN',
+        nodes: [node],
+        selectedNodeId: node.id,
+        updatedAt: DateTime(2026, 1, 1),
+      );
+      final tunWin = SingBoxConfigGenerator.generate(
+        profile: profile,
+        settings: const AppSettings(serviceMode: ServiceMode.vpn),
+        isAndroid: false,
+      );
+      expect((tunWin['route'] as Map)['find_process'], isTrue);
+
+      final sysWin = SingBoxConfigGenerator.generate(
+        profile: profile,
+        settings: const AppSettings(serviceMode: ServiceMode.systemProxy),
+        isAndroid: false,
+      );
+      expect((sysWin['route'] as Map).containsKey('find_process'), isFalse);
+
+      final tunAndroid = SingBoxConfigGenerator.generate(
+        profile: profile,
+        settings: const AppSettings(serviceMode: ServiceMode.vpn),
+        isAndroid: true,
+      );
+      expect((tunAndroid['route'] as Map).containsKey('find_process'), isFalse);
+
+      final bin = File('assets/bin/windows/sing-box.exe');
+      if (Platform.isWindows && await bin.exists()) {
+        final tmp = File(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}sb_tun_fp_${DateTime.now().microsecondsSinceEpoch}.json',
+        );
+        await tmp.writeAsString(jsonEncode(tunWin));
+        try {
+          final res = await Process.run(bin.path, ['check', '-c', tmp.path]);
+          expect(res.exitCode, 0, reason: '${res.stderr}\n${res.stdout}');
+        } finally {
+          if (await tmp.exists()) await tmp.delete();
+        }
+      }
+    });
+
+    test('ActiveConnection parses process name from processPath and detects proxied state', () {
+      final proxied = ActiveConnection.fromJson({
+        'id': 'c1',
+        'metadata': {
+          'host': 'github.com',
+          'destinationPort': '443',
+          'network': 'tcp',
+          'processPath': r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+        },
+        'chains': ['proxy', 'HK-1'],
+        'upload': 100,
+        'download': 200,
+      });
+      expect(proxied.process, 'chrome.exe');
+      expect(proxied.isProxied, isTrue);
+
+      final direct = ActiveConnection.fromJson({
+        'id': 'c2',
+        'metadata': {
+          'host': 'baidu.com',
+          'destinationPort': '443',
+          'network': 'tcp',
+          'process': 'curl.exe',
+        },
+        'chains': ['direct'],
+      });
+      expect(direct.process, 'curl.exe');
+      expect(direct.isProxied, isFalse);
+    });
+
+    test('UserDiagnosticSummary maps raw report into 5 plain-language stages', () {
+      final healthy = DiagnosticReport(
+        tool: 'debug.exe',
+        version: '1.4.1',
+        generatedAt: '2027-01-01T00:00:00Z',
+        source: 'debug.exe',
+        host: const DiagnosticHostSnapshot(isAdmin: true, hasSingBoxExe: true),
+        passCount: 4,
+        warnCount: 0,
+        failCount: 0,
+        infoCount: 0,
+        rawJson: '{}',
+        checks: const [
+          DiagnosticCheckItem(
+            id: 'config_check',
+            title: 'Config',
+            category: 'Core',
+            severity: 'PASS',
+            durationMs: 12,
+            summary: 'ok',
+          ),
+          DiagnosticCheckItem(
+            id: 'dns_cn',
+            title: 'DNS',
+            category: 'DNS',
+            severity: 'PASS',
+            durationMs: 20,
+            summary: 'ok',
+          ),
+          DiagnosticCheckItem(
+            id: 'proxy_connectivity',
+            title: 'Proxy',
+            category: 'Proxy',
+            severity: 'PASS',
+            durationMs: 110,
+            summary: 'ok',
+          ),
+          DiagnosticCheckItem(
+            id: 'env_check',
+            title: 'Host',
+            category: 'System',
+            severity: 'PASS',
+            durationMs: 5,
+            summary: 'ok',
+          ),
+        ],
+      );
+      final okSummary = UserDiagnosticSummary.fromReport(
+        healthy,
+        isZh: true,
+        isConnected: true,
+      );
+      expect(okSummary.stages.length, 5);
+      expect(okSummary.overallStatus, DiagnosticStageStatus.ok);
+      expect(okSummary.headline, contains('一切正常'));
+
+      final failedProxy = DiagnosticReport(
+        tool: 'built-in',
+        version: '1.4.1',
+        generatedAt: '2027-01-01T00:00:00Z',
+        source: 'built-in',
+        host: const DiagnosticHostSnapshot(),
+        passCount: 1,
+        warnCount: 0,
+        failCount: 1,
+        infoCount: 0,
+        rawJson: '{}',
+        checks: const [
+          DiagnosticCheckItem(
+            id: 'proxy_connectivity',
+            title: 'Proxy',
+            category: 'Proxy',
+            severity: 'FAIL',
+            durationMs: 6000,
+            summary: 'timed out',
+            recommendations: ['切换其他可用节点'],
+          ),
+        ],
+      );
+      final failSummary = UserDiagnosticSummary.fromReport(
+        failedProxy,
+        isZh: true,
+        isConnected: true,
+      );
+      expect(failSummary.overallStatus, DiagnosticStageStatus.error);
+      expect(failSummary.primaryAction, DiagnosticQuickAction.switchNode);
+      expect(failSummary.headline, contains('节点'));
     });
   });
 }

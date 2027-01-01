@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sin_box_ui/features/analytics/models/posthog_models.dart';
 import 'package:sin_box_ui/features/analytics/services/posthog_analytics_client.dart';
 
@@ -78,6 +82,83 @@ void main() {
       });
       expect(errRes.ok, isFalse);
       expect(errRes.message, 'missing key');
+    });
+
+    test('submitSurveyResponse handles HTTP 201 and non-JSON 502 HTML gracefully', () async {
+      final okClient = PostHogAnalyticsClient(
+        proxyBaseUrl: 'https://proxy.example.com',
+        client: MockClient((req) async {
+          expect(req.url.path, '/api/surveys/responses');
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'demand': {'id': 'dem_test_201'},
+            }),
+            201,
+          );
+        }),
+      );
+      final survey = SurveyDefinition.fallbackTemplate(isZh: true);
+      final okRes = await okClient.submitSurveyResponse(
+        survey: survey,
+        responses: const [
+          {'question_id': 'q_title', 'answer': 'test'},
+        ],
+      );
+      expect(okRes.ok, isTrue);
+      expect(okRes.demandId, 'dem_test_201');
+
+      final html502Client = PostHogAnalyticsClient(
+        proxyBaseUrl: 'https://proxy.example.com',
+        client: MockClient((req) async {
+          return http.Response('<html>Bad Gateway</html>', 502);
+        }),
+      );
+      final badRes = await html502Client.submitSurveyResponse(
+        survey: survey,
+        responses: const [
+          {'question_id': 'q_title', 'answer': 'test'},
+        ],
+      );
+      expect(badRes.ok, isFalse);
+      expect(badRes.message, contains('502'));
+    });
+
+    test('getActiveSurveys falls back to hkRelayBaseUrl when primary proxy fails', () async {
+      final hitHosts = <String>[];
+      final client = PostHogAnalyticsClient(
+        proxyBaseUrl: 'https://primary.blocked.example',
+        hkRelayBaseUrl: 'https://hk-relay.example',
+        publicBaseUrl: 'https://public.example',
+        client: MockClient((req) async {
+          hitHosts.add(req.url.host);
+          if (req.url.host == 'primary.blocked.example') {
+            throw http.ClientException('Connection timed out');
+          }
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'surveys': [
+                {
+                  'id': 'surv_hk_ok',
+                  'app_id': 'sin-box-ui',
+                  'name': 'HK Survey',
+                  'description': '',
+                  'type': 'popover',
+                  'status': 'active',
+                  'questions': [],
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+
+      final surveys = await client.getActiveSurveys();
+      expect(hitHosts, ['primary.blocked.example', 'hk-relay.example']);
+      expect(surveys.length, 1);
+      expect(surveys.first.id, 'surv_hk_ok');
     });
   });
 }

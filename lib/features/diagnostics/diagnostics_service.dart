@@ -146,6 +146,375 @@ class DiagnosticReport {
   }
 }
 
+enum DiagnosticStageStatus { ok, warning, error, info }
+
+enum DiagnosticQuickAction {
+  none,
+  reconnect,
+  switchNode,
+  openRouting,
+  openLogs,
+  openSettings,
+  openIpCheck,
+}
+
+class UserDiagnosticStage {
+  const UserDiagnosticStage({
+    required this.id,
+    required this.title,
+    required this.status,
+    required this.plainSummary,
+    this.tips = const [],
+    this.quickAction = DiagnosticQuickAction.none,
+    this.quickActionLabel = '',
+    this.rawChecks = const [],
+  });
+
+  final String id;
+  final String title;
+  final DiagnosticStageStatus status;
+  final String plainSummary;
+  final List<String> tips;
+  final DiagnosticQuickAction quickAction;
+  final String quickActionLabel;
+  final List<DiagnosticCheckItem> rawChecks;
+}
+
+class UserDiagnosticSummary {
+  const UserDiagnosticSummary({
+    required this.overallStatus,
+    required this.headline,
+    required this.subHeadline,
+    required this.primaryAction,
+    required this.primaryActionLabel,
+    required this.stages,
+  });
+
+  final DiagnosticStageStatus overallStatus;
+  final String headline;
+  final String subHeadline;
+  final DiagnosticQuickAction primaryAction;
+  final String primaryActionLabel;
+  final List<UserDiagnosticStage> stages;
+
+  static DiagnosticStageStatus _mapSeverity(String sev) {
+    return switch (sev.toUpperCase()) {
+      'FAIL' => DiagnosticStageStatus.error,
+      'WARN' => DiagnosticStageStatus.warning,
+      'PASS' => DiagnosticStageStatus.ok,
+      _ => DiagnosticStageStatus.info,
+    };
+  }
+
+  static DiagnosticStageStatus _worst(List<DiagnosticCheckItem> items) {
+    var hasWarn = false;
+    var hasOk = false;
+    for (final c in items) {
+      final s = _mapSeverity(c.severity);
+      if (s == DiagnosticStageStatus.error) return DiagnosticStageStatus.error;
+      if (s == DiagnosticStageStatus.warning) hasWarn = true;
+      if (s == DiagnosticStageStatus.ok) hasOk = true;
+    }
+    if (hasWarn) return DiagnosticStageStatus.warning;
+    if (hasOk) return DiagnosticStageStatus.ok;
+    return DiagnosticStageStatus.info;
+  }
+
+  static String _classify(DiagnosticCheckItem c) {
+    final key = '${c.id} ${c.category} ${c.title}'.toLowerCase();
+    if (key.contains('dns') || key.contains('doh') || key.contains('resolve')) {
+      return 'dns_health';
+    }
+    if (key.contains('config') ||
+        key.contains('mixed_port') ||
+        key.contains('clash_api') ||
+        key.contains('port_listen') ||
+        key.contains('core')) {
+      return 'core_engine';
+    }
+    if (key.contains('proxy') ||
+        key.contains('exit') ||
+        key.contains('reach') ||
+        key.contains('latency') ||
+        key.contains('overseas') ||
+        key.contains('connectivity')) {
+      return 'proxy_tunnel';
+    }
+    if (key.contains('quic') ||
+        key.contains('mtu') ||
+        key.contains('ipv6') ||
+        key.contains('conflict') ||
+        key.contains('route') ||
+        key.contains('leak')) {
+      return 'network_tuning';
+    }
+    return 'local_env';
+  }
+
+  static UserDiagnosticSummary fromReport(
+    DiagnosticReport report, {
+    required bool isZh,
+    required bool isConnected,
+  }) {
+    final buckets = <String, List<DiagnosticCheckItem>>{
+      'local_env': [],
+      'core_engine': [],
+      'dns_health': [],
+      'proxy_tunnel': [],
+      'network_tuning': [],
+    };
+    for (final c in report.checks) {
+      buckets[_classify(c)]!.add(c);
+    }
+
+    List<String> collectTips(List<DiagnosticCheckItem> items, List<String> fallback) {
+      final seen = <String>{};
+      final out = <String>[];
+      for (final item in items) {
+        final sev = _mapSeverity(item.severity);
+        if (sev != DiagnosticStageStatus.warning &&
+            sev != DiagnosticStageStatus.error) {
+          continue;
+        }
+        for (final rec in item.recommendations) {
+          final t = rec.trim();
+          if (t.isNotEmpty && seen.add(t)) out.add(t);
+        }
+      }
+      return out.isNotEmpty ? out : fallback;
+    }
+
+    UserDiagnosticStage buildStage({
+      required String id,
+      required String title,
+      required String okText,
+      required String warnText,
+      required String errText,
+      required String infoText,
+      required List<String> defaultTips,
+      required DiagnosticQuickAction action,
+      required String actionLabel,
+    }) {
+      final items = buckets[id]!;
+      final status = items.isEmpty ? DiagnosticStageStatus.info : _worst(items);
+      final summary = switch (status) {
+        DiagnosticStageStatus.ok => okText,
+        DiagnosticStageStatus.warning => warnText,
+        DiagnosticStageStatus.error => errText,
+        DiagnosticStageStatus.info => infoText,
+      };
+      final showTips = status == DiagnosticStageStatus.warning ||
+          status == DiagnosticStageStatus.error;
+      return UserDiagnosticStage(
+        id: id,
+        title: title,
+        status: status,
+        plainSummary: summary,
+        tips: showTips ? collectTips(items, defaultTips) : const [],
+        quickAction: showTips ? action : DiagnosticQuickAction.none,
+        quickActionLabel: showTips ? actionLabel : '',
+        rawChecks: items,
+      );
+    }
+
+    final stages = [
+      buildStage(
+        id: 'local_env',
+        title: isZh ? '本机网络与系统环境' : 'Device & System Environment',
+        okText: isZh
+            ? '系统环境与本地网络组件状态正常。'
+            : 'Local system environment and components look healthy.',
+        warnText: isZh
+            ? '部分系统环境项存在提醒（如权限或系统代理残留）。'
+            : 'Some system environment items need attention.',
+        errText: isZh
+            ? '检测到系统环境异常，可能会阻止代理正常运行。'
+            : 'System environment issue detected that may block connections.',
+        infoText: isZh
+            ? '未发现明显系统环境异常。'
+            : 'No obvious system environment issues detected.',
+        defaultTips: [
+          isZh ? '若使用 TUN 模式，请确保以管理员权限运行或允许 UAC 提权。' : 'Allow Administrator elevation for TUN mode.',
+          isZh ? '如开启了其他代理软件，请先关闭避免冲突。' : 'Close other VPN/proxy apps to avoid conflicts.',
+        ],
+        action: DiagnosticQuickAction.openSettings,
+        actionLabel: isZh ? '打开设置' : 'Open Settings',
+      ),
+      buildStage(
+        id: 'core_engine',
+        title: isZh ? '代理内核与配置' : 'Proxy Core & Config',
+        okText: isZh
+            ? '配置文件有效，代理内核已正常监听本地端口。'
+            : 'Configuration is valid and the core is listening locally.',
+        warnText: isConnected
+            ? (isZh ? '本地端口或控制接口响应较慢。' : 'Local core port or API responded slowly.')
+            : (isZh ? '当前尚未连接，因此代理内核处于未启动状态。' : 'Not connected yet — proxy core is stopped.'),
+        errText: isZh
+            ? '代理配置校验失败或本地端口无法启动。'
+            : 'Configuration validation failed or core could not start.',
+        infoText: isConnected
+            ? (isZh ? '内核基本就绪。' : 'Core appears ready.')
+            : (isZh ? '点击连接后内核会自动启动。' : 'Core starts automatically when you connect.'),
+        defaultTips: [
+          isZh ? '检查节点参数（地址、端口、UUID/密码、SNI）是否填写正确。' : 'Verify node server, port, credentials, and SNI.',
+          isZh ? '若端口被占用，可在「设置」中修改混合代理端口。' : 'Change the mixed port in Settings if occupied.',
+        ],
+        action: isConnected
+            ? DiagnosticQuickAction.openLogs
+            : DiagnosticQuickAction.reconnect,
+        actionLabel: isConnected
+            ? (isZh ? '查看日志' : 'View Logs')
+            : (isZh ? '立即连接' : 'Connect Now'),
+      ),
+      buildStage(
+        id: 'dns_health',
+        title: isZh ? '域名解析 (DNS)' : 'Domain Name Resolution (DNS)',
+        okText: isZh
+            ? '常用国内外域名均能正常解析。'
+            : 'Common local and overseas domains resolved properly.',
+        warnText: isZh
+            ? '域名解析延迟较高或存在潜在异常。'
+            : 'DNS resolution is slow or returned warnings.',
+        errText: isZh
+            ? '域名解析失败，网页与节点域名可能无法打开。'
+            : 'DNS lookup failed — websites and node hosts may be unreachable.',
+        infoText: isZh ? '未检测到 DNS 故障。' : 'No DNS issues detected.',
+        defaultTips: [
+          isZh ? '确认当前 Wi-Fi / 网线已连接外网。' : 'Ensure your device has active internet access.',
+          isZh ? '可在「路由 → DNS 解析」中检查直连/远程 DNS 设置。' : 'Check DNS servers under Routing -> DNS.',
+        ],
+        action: DiagnosticQuickAction.openRouting,
+        actionLabel: isZh ? '检查路由与 DNS' : 'Check DNS',
+      ),
+      buildStage(
+        id: 'proxy_tunnel',
+        title: isZh ? '节点与海外连通性' : 'Node & Overseas Reachability',
+        okText: isZh
+            ? '当前节点可以正常访问外部网络。'
+            : 'Active node reaches external websites normally.',
+        warnText: isConnected
+            ? (isZh ? '节点暂时无响应或延迟超时，建议切换其他节点。' : 'Active node timed out or did not respond.')
+            : (isZh ? '尚未连接节点，连接后可测试真实代理连通性。' : 'Connect to a node to verify proxy reachability.'),
+        errText: isZh
+            ? '无法通过当前节点访问外网，可能节点失效或被阻断。'
+            : 'Cannot reach external sites through this node.',
+        infoText: isZh ? '暂未执行代理出口探测。' : 'Proxy probe not yet completed.',
+        defaultTips: [
+          isZh ? '前往「订阅组」切换其他延迟较低的节点重试。' : 'Switch to another healthy node in Groups.',
+          isZh ? '如节点已过期，请点击「更新订阅」。' : 'Refresh your subscription if nodes are outdated.',
+        ],
+        action: DiagnosticQuickAction.switchNode,
+        actionLabel: isZh ? '切换节点' : 'Switch Node',
+      ),
+      buildStage(
+        id: 'network_tuning',
+        title: isZh ? '进阶传输与冲突检查' : 'Advanced Transport & Conflicts',
+        okText: isZh
+            ? '未发现明显的端口冲突、IPv6 黑洞或 QUIC 阻断。'
+            : 'No obvious port conflicts, IPv6 blackholes, or QUIC blocks.',
+        warnText: isZh
+            ? '检测到可能影响速度或稳定性的网络因素。'
+            : 'Detected network conditions that may affect speed or stability.',
+        errText: isZh
+            ? '存在明显的路由/传输冲突，可能导致部分网站打不开。'
+            : 'Transport or routing conflict detected.',
+        infoText: isZh ? '当前无额外提醒。' : 'No extra tuning alerts.',
+        defaultTips: [
+          isZh ? '如部分视频/网页卡顿，可尝试在「设置」中关闭 IPv6 或调整 MTU。' : 'Try disabling IPv6 or adjusting MTU in Settings.',
+          isZh ? '可通过「IP检测」对比直连与代理出口质量。' : 'Use IP Check to compare direct vs proxy quality.',
+        ],
+        action: DiagnosticQuickAction.openIpCheck,
+        actionLabel: isZh ? '去 IP 检测' : 'Open IP Check',
+      ),
+    ];
+
+    final hasErr = stages.any((e) => e.status == DiagnosticStageStatus.error);
+    final hasWarn = stages.any((e) => e.status == DiagnosticStageStatus.warning);
+    final proxyStage = stages.firstWhere((e) => e.id == 'proxy_tunnel');
+    final coreStage = stages.firstWhere((e) => e.id == 'core_engine');
+    final dnsStage = stages.firstWhere((e) => e.id == 'dns_health');
+
+    if (hasErr || (hasWarn && !isConnected)) {
+      if (coreStage.status == DiagnosticStageStatus.error) {
+        return UserDiagnosticSummary(
+          overallStatus: DiagnosticStageStatus.error,
+          headline: isZh ? '代理内核启动或配置有误' : 'Core Configuration Issue',
+          subHeadline: isZh
+              ? '请先检查日志或修复配置后再尝试连接。'
+              : 'Review logs or fix your config before reconnecting.',
+          primaryAction: DiagnosticQuickAction.openLogs,
+          primaryActionLabel: isZh ? '查看日志' : 'View Logs',
+          stages: stages,
+        );
+      }
+      if (dnsStage.status == DiagnosticStageStatus.error) {
+        return UserDiagnosticSummary(
+          overallStatus: DiagnosticStageStatus.error,
+          headline: isZh ? '域名解析 (DNS) 异常' : 'DNS Resolution Failed',
+          subHeadline: isZh
+              ? '当前网络无法正常解析域名，请检查基础网络或 DNS 设置。'
+              : 'Unable to resolve domains. Check your network or DNS settings.',
+          primaryAction: DiagnosticQuickAction.openRouting,
+          primaryActionLabel: isZh ? '检查路由与 DNS' : 'Check DNS',
+          stages: stages,
+        );
+      }
+      if (!isConnected) {
+        return UserDiagnosticSummary(
+          overallStatus: DiagnosticStageStatus.warning,
+          headline: isZh ? '当前尚未连接代理' : 'Not Connected Yet',
+          subHeadline: isZh
+              ? '基础网络已就绪，点击连接后可自动测速并确认代理可用性。'
+              : 'Local network looks ready. Connect to verify node reachability.',
+          primaryAction: DiagnosticQuickAction.reconnect,
+          primaryActionLabel: isZh ? '立即连接' : 'Connect Now',
+          stages: stages,
+        );
+      }
+      return UserDiagnosticSummary(
+        overallStatus: DiagnosticStageStatus.error,
+        headline: isZh ? '当前节点连接异常' : 'Node Connection Problem',
+        subHeadline: isZh
+            ? '建议切换其他可用节点，或更新订阅后再试。'
+            : 'Switch to another healthy node or refresh your subscription.',
+        primaryAction: DiagnosticQuickAction.switchNode,
+        primaryActionLabel: isZh ? '切换节点' : 'Switch Node',
+        stages: stages,
+      );
+    }
+
+    if (proxyStage.status == DiagnosticStageStatus.warning || hasWarn) {
+      final firstIssue = stages.firstWhere(
+        (e) => e.status == DiagnosticStageStatus.warning,
+        orElse: () => proxyStage,
+      );
+      return UserDiagnosticSummary(
+        overallStatus: DiagnosticStageStatus.warning,
+        headline: isZh ? '发现需要留意的网络提醒' : 'Minor Network Warning',
+        subHeadline: firstIssue.plainSummary,
+        primaryAction: firstIssue.quickAction == DiagnosticQuickAction.none
+            ? DiagnosticQuickAction.switchNode
+            : firstIssue.quickAction,
+        primaryActionLabel: firstIssue.quickActionLabel.isNotEmpty
+            ? firstIssue.quickActionLabel
+            : (isZh ? '切换节点' : 'Switch Node'),
+        stages: stages,
+      );
+    }
+
+    return UserDiagnosticSummary(
+      overallStatus: DiagnosticStageStatus.ok,
+      headline: isZh ? '一切正常，连接畅通' : 'Everything Looks Good',
+      subHeadline: isZh
+          ? '本机环境、代理内核、DNS 与节点连通性均未发现问题。'
+          : 'Device, core, DNS, and node reachability all passed.',
+      primaryAction: DiagnosticQuickAction.openIpCheck,
+      primaryActionLabel: isZh ? '查看 IP 质量' : 'Check Exit IP',
+      stages: stages,
+    );
+  }
+}
+
 class DiagnosticsService {
   const DiagnosticsService._();
 
