@@ -11,6 +11,12 @@ class TrafficSample {
   final int down;
 }
 
+enum ConnectionCategory {
+  proxy,
+  direct,
+  other,
+}
+
 class ActiveConnection {
   const ActiveConnection({
     required this.id,
@@ -23,6 +29,9 @@ class ActiveConnection {
     required this.start,
     this.process = '',
     this.processPath = '',
+    this.destinationIp = '',
+    this.destinationPort = '',
+    this.rulePayload = '',
   });
 
   final String id;
@@ -35,14 +44,68 @@ class ActiveConnection {
   final DateTime? start;
   final String process;
   final String processPath;
+  final String destinationIp;
+  final String destinationPort;
+  final String rulePayload;
 
-  /// True when traffic routes through a proxy outbound rather than direct/dns/block.
+  /// Host portion without trailing `:port`, safe for IPv4, domains, and IPv6.
+  String get rawHost {
+    final trimmed = host.trim();
+    if (trimmed.isEmpty || trimmed == 'unknown') return '';
+    if (trimmed.startsWith('[')) {
+      final endBracket = trimmed.indexOf(']');
+      if (endBracket > 1) {
+        return trimmed.substring(1, endBracket).trim();
+      }
+    }
+    // Check if the full string is already a valid raw IPv6 literal without port.
+    if (InternetAddress.tryParse(trimmed) != null) return trimmed;
+    final colonCount = ':'.allMatches(trimmed).length;
+    if (colonCount == 1) {
+      final idx = trimmed.lastIndexOf(':');
+      return trimmed.substring(0, idx).trim();
+    }
+    return trimmed;
+  }
+
+  /// True when [rawHost] looks like a DNS hostname rather than a raw IP address.
+  bool get isDomainHost {
+    final h = rawHost;
+    if (h.isEmpty || !h.contains('.')) return false;
+    return InternetAddress.tryParse(h) == null;
+  }
+
+  /// True when traffic routes through a proxy outbound rather than direct/dns/block/reject.
   bool get isProxied {
     if (chains.isEmpty) return false;
     return !chains.any((c) {
       final low = c.trim().toLowerCase();
-      return low == 'direct' || low == 'dns' || low == 'block' || low == 'reject';
+      return low == 'direct' ||
+          low == 'dns' ||
+          low == 'dns-out' ||
+          low == 'block' ||
+          low == 'reject';
     });
+  }
+
+  /// True when traffic is explicitly rejected or blocked.
+  bool get isRejected {
+    return chains.any((c) {
+      final low = c.trim().toLowerCase();
+      return low == 'reject' || low == 'block';
+    });
+  }
+
+  /// True when traffic routes directly without going through a proxy or block outbound.
+  bool get isDirect {
+    if (isProxied || isRejected) return false;
+    return chains.any((c) => c.trim().toLowerCase() == 'direct');
+  }
+
+  ConnectionCategory get category {
+    if (isProxied) return ConnectionCategory.proxy;
+    if (isDirect) return ConnectionCategory.direct;
+    return ConnectionCategory.other;
   }
 
   static String _extractProcessName(String rawPath) {
@@ -53,16 +116,21 @@ class ActiveConnection {
   }
 
   factory ActiveConnection.fromJson(Map<String, dynamic> json) {
-    final metadata = Map<String, dynamic>.from(json['metadata'] as Map? ?? const {});
-    final host = (metadata['host'] ?? '').toString().isNotEmpty
-        ? metadata['host'].toString()
-        : (metadata['destinationIP'] ?? '').toString();
-    final port = (metadata['destinationPort'] ?? '').toString();
+    final metadata =
+        Map<String, dynamic>.from(json['metadata'] as Map? ?? const {});
+    final dstIp = (metadata['destinationIP'] ?? '').toString().trim();
+    final port = (metadata['destinationPort'] ?? '').toString().trim();
+    final rawMetaHost = (metadata['host'] ?? '').toString().trim();
+    final host = rawMetaHost.isNotEmpty ? rawMetaHost : dstIp;
     final fullHost = port.isNotEmpty && host.isNotEmpty ? '$host:$port' : host;
     final procPath =
-        (metadata['processPath'] ?? metadata['process_path'] ?? '').toString().trim();
+        (metadata['processPath'] ?? metadata['process_path'] ?? '')
+            .toString()
+            .trim();
     var procName =
-        (metadata['process'] ?? metadata['processName'] ?? '').toString().trim();
+        (metadata['process'] ?? metadata['processName'] ?? '')
+            .toString()
+            .trim();
     if (procName.isEmpty && procPath.isNotEmpty) {
       procName = _extractProcessName(procPath);
     }
@@ -70,13 +138,17 @@ class ActiveConnection {
       id: (json['id'] ?? '').toString(),
       host: fullHost.isEmpty ? 'unknown' : fullHost,
       network: (metadata['network'] ?? '').toString().toUpperCase(),
-      chains: (json['chains'] as List? ?? const []).map((e) => e.toString()).toList(),
+      chains:
+          (json['chains'] as List? ?? const []).map((e) => e.toString()).toList(),
       upload: (json['upload'] as num?)?.toInt() ?? 0,
       download: (json['download'] as num?)?.toInt() ?? 0,
       rule: (json['rule'] ?? '').toString(),
       start: DateTime.tryParse((json['start'] ?? '').toString()),
       process: procName,
       processPath: procPath,
+      destinationIp: dstIp,
+      destinationPort: port,
+      rulePayload: (json['rulePayload'] ?? '').toString(),
     );
   }
 }

@@ -10,6 +10,7 @@ import '../../core/config/app_build_info.dart';
 import '../analytics/models/posthog_models.dart';
 import '../analytics/services/posthog_analytics_client.dart';
 import '../config/services/singbox_config_generator.dart';
+import '../connections/services/domain_inspector_service.dart';
 import '../core/services/clash_api_client.dart';
 import '../core/services/core_engine.dart';
 import '../core/services/windows_tun_helper.dart';
@@ -64,6 +65,11 @@ final navIndexProvider = StateProvider<int>((ref) => 0);
 
 // Tracks whether route rules or group failover changed while connected
 final configDirtyProvider = StateProvider<bool>((ref) => false);
+
+// Domain intelligence inspector (WHOIS/RDAP, DoH CDN analysis, Mainland ICP)
+final domainInspectorProvider = Provider<DomainInspectorService>((ref) {
+  return DomainInspectorService();
+});
 
 // ---------------------------------------------------------------------------
 // Settings Provider (includes Route Rules)
@@ -233,6 +239,187 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
       routeFinal: defBypass.routeFinal,
       ruleSets: nextRuleSets,
     ));
+  }
+
+  static const String icpDirectRuleId = 'custom_icp_direct_domains';
+
+  static String normalizeRuleDomain(String raw) {
+    var d = raw.trim().toLowerCase();
+    while (d.startsWith('.')) {
+      d = d.substring(1);
+    }
+    while (d.endsWith('.')) {
+      d = d.substring(0, d.length - 1);
+    }
+    return d;
+  }
+
+  static bool domainMatchesSuffix(String target, String suffix) {
+    return target == suffix || target.endsWith('.$suffix');
+  }
+
+  bool isDomainCoveredByActiveDirectRules(String domain) {
+    final target = normalizeRuleDomain(domain);
+    if (target.isEmpty) return false;
+    for (final rule in state.effectiveRouteRules) {
+      if (!rule.enabled || rule.invert || rule.action != RouteRuleAction.direct) {
+        continue;
+      }
+      if (rule.matchType == RouteMatchType.domain) {
+        if (rule.values.any((v) => normalizeRuleDomain(v) == target)) {
+          return true;
+        }
+      } else if (rule.matchType == RouteMatchType.domainSuffix) {
+        if (rule.values.any((v) {
+          final norm = normalizeRuleDomain(v);
+          return norm.isNotEmpty && domainMatchesSuffix(target, norm);
+        })) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  Future<
+      ({
+        bool added,
+        bool alreadyCovered,
+        String groupName,
+        String ruleName,
+        String normalizedDomain,
+      })> addDirectDomainToActiveGroup(String domain) async {
+    final normalized = normalizeRuleDomain(domain);
+    final groupName = state.activeRouteGroup?.name ?? '当前规则集';
+    const ruleName = 'ICP 备案直连域名';
+    if (normalized.isEmpty || !normalized.contains('.')) {
+      return (
+        added: false,
+        alreadyCovered: false,
+        groupName: groupName,
+        ruleName: ruleName,
+        normalizedDomain: '',
+      );
+    }
+    if (isDomainCoveredByActiveDirectRules(normalized)) {
+      return (
+        added: false,
+        alreadyCovered: true,
+        groupName: groupName,
+        ruleName: ruleName,
+        normalizedDomain: normalized,
+      );
+    }
+
+    await _mutateActiveRouteGroup((current) {
+      final list = [...current];
+      final existingIdx = list.indexWhere(
+        (r) =>
+            r.id == icpDirectRuleId &&
+            r.action == RouteRuleAction.direct &&
+            r.matchType == RouteMatchType.domainSuffix,
+      );
+      if (existingIdx >= 0) {
+        final existing = list[existingIdx];
+        final values = [...existing.values];
+        if (!values.any((v) => normalizeRuleDomain(v) == normalized)) {
+          values.add(normalized);
+        }
+        list[existingIdx] = existing.copyWith(enabled: true, values: values);
+      } else {
+        final newRule = RouteRule(
+          id: icpDirectRuleId,
+          name: ruleName,
+          enabled: true,
+          matchType: RouteMatchType.domainSuffix,
+          values: [normalized],
+          action: RouteRuleAction.direct,
+          remark: '由活跃连接 / 诊断 ICP 备案检测快捷加入',
+        );
+        final privateIdx = list.indexWhere(
+          (r) => r.matchType == RouteMatchType.ipIsPrivate,
+        );
+        final insertIdx = privateIdx >= 0 ? privateIdx + 1 : 0;
+        list.insert(insertIdx, newRule);
+      }
+      return list;
+    });
+
+    return (
+      added: true,
+      alreadyCovered: false,
+      groupName: state.activeRouteGroup?.name ?? groupName,
+      ruleName: ruleName,
+      normalizedDomain: normalized,
+    );
+  }
+
+  Future<({int addedCount, int skippedCount, String groupName})>
+      addDirectDomainsToActiveGroup(Iterable<String> domains) async {
+    final groupName = state.activeRouteGroup?.name ?? '当前规则集';
+    const ruleName = 'ICP 备案直连域名';
+    final toAdd = <String>[];
+    var skipped = 0;
+    final seen = <String>{};
+
+    for (final raw in domains) {
+      final norm = normalizeRuleDomain(raw);
+      if (norm.isEmpty || !norm.contains('.') || !seen.add(norm)) {
+        continue;
+      }
+      if (isDomainCoveredByActiveDirectRules(norm)) {
+        skipped++;
+      } else {
+        toAdd.add(norm);
+      }
+    }
+
+    if (toAdd.isEmpty) {
+      return (addedCount: 0, skippedCount: skipped, groupName: groupName);
+    }
+
+    await _mutateActiveRouteGroup((current) {
+      final list = [...current];
+      final existingIdx = list.indexWhere(
+        (r) =>
+            r.id == icpDirectRuleId &&
+            r.action == RouteRuleAction.direct &&
+            r.matchType == RouteMatchType.domainSuffix,
+      );
+      if (existingIdx >= 0) {
+        final existing = list[existingIdx];
+        final values = [...existing.values];
+        final existingNorm = values.map(normalizeRuleDomain).toSet();
+        for (final d in toAdd) {
+          if (existingNorm.add(d)) {
+            values.add(d);
+          }
+        }
+        list[existingIdx] = existing.copyWith(enabled: true, values: values);
+      } else {
+        final newRule = RouteRule(
+          id: icpDirectRuleId,
+          name: ruleName,
+          enabled: true,
+          matchType: RouteMatchType.domainSuffix,
+          values: toAdd,
+          action: RouteRuleAction.direct,
+          remark: '由活跃连接 / 诊断 ICP 备案检测快捷加入',
+        );
+        final privateIdx = list.indexWhere(
+          (r) => r.matchType == RouteMatchType.ipIsPrivate,
+        );
+        final insertIdx = privateIdx >= 0 ? privateIdx + 1 : 0;
+        list.insert(insertIdx, newRule);
+      }
+      return list;
+    });
+
+    return (
+      addedCount: toAdd.length,
+      skippedCount: skipped,
+      groupName: state.activeRouteGroup?.name ?? groupName,
+    );
   }
 
   Future<void> addRouteRule(RouteRule rule) async {

@@ -8,12 +8,14 @@ Future<void> showDiagnosticsDialog(
   BuildContext context,
   WidgetRef ref, {
   bool autoRun = true,
+  bool forceRerun = false,
   String? triggerReason,
 }) {
   return openDiagnosticsScreen(
     context,
     ref,
     autoRun: autoRun,
+    forceRerun: forceRerun,
     triggerReason: triggerReason,
   );
 }

@@ -5,6 +5,8 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../connections/models/domain_detail.dart';
+import '../connections/services/domain_inspector_service.dart';
 import '../core/services/clash_api_client.dart';
 import '../core/services/core_engine.dart';
 import '../settings/models/app_settings.dart';
@@ -104,6 +106,7 @@ class DiagnosticReport {
     required this.infoCount,
     required this.checks,
     required this.rawJson,
+    this.icpAuditItems = const [],
   });
 
   final String tool;
@@ -117,6 +120,41 @@ class DiagnosticReport {
   final int infoCount;
   final List<DiagnosticCheckItem> checks;
   final String rawJson;
+  final List<IcpProxyAuditItem> icpAuditItems;
+
+  DiagnosticReport withIcpAudit({
+    required DiagnosticCheckItem auditCheck,
+    required List<IcpProxyAuditItem> items,
+  }) {
+    final nextChecks = [...checks, auditCheck];
+    int pass = 0, warn = 0, fail = 0, info = 0;
+    for (final c in nextChecks) {
+      switch (c.severity.toUpperCase()) {
+        case 'PASS':
+          pass++;
+        case 'WARN':
+          warn++;
+        case 'FAIL':
+          fail++;
+        default:
+          info++;
+      }
+    }
+    return DiagnosticReport(
+      tool: tool,
+      version: version,
+      generatedAt: generatedAt,
+      source: source,
+      host: host,
+      passCount: pass,
+      warnCount: warn,
+      failCount: fail,
+      infoCount: info,
+      checks: nextChecks,
+      rawJson: rawJson,
+      icpAuditItems: items,
+    );
+  }
 
   factory DiagnosticReport.fromDebugExeJson(String raw) {
     final decoded = jsonDecode(raw) as Map<String, dynamic>;
@@ -197,6 +235,31 @@ class UserDiagnosticSummary {
   final String primaryActionLabel;
   final List<UserDiagnosticStage> stages;
 
+  List<UserDiagnosticStage> get attentionStages =>
+      stages.where((s) => s.status != DiagnosticStageStatus.ok).toList();
+
+  List<UserDiagnosticStage> get passedStages =>
+      stages.where((s) => s.status == DiagnosticStageStatus.ok).toList();
+
+  static int statusPriority(DiagnosticStageStatus status) {
+    return switch (status) {
+      DiagnosticStageStatus.error => 0,
+      DiagnosticStageStatus.warning => 1,
+      DiagnosticStageStatus.info => 2,
+      DiagnosticStageStatus.ok => 3,
+    };
+  }
+
+  static int rawSeverityPriority(String severity) {
+    return switch (severity.toUpperCase()) {
+      'FAIL' => 0,
+      'WARN' => 1,
+      'INFO' => 2,
+      'PASS' => 3,
+      _ => 2,
+    };
+  }
+
   static DiagnosticStageStatus _mapSeverity(String sev) {
     return switch (sev.toUpperCase()) {
       'FAIL' => DiagnosticStageStatus.error,
@@ -222,6 +285,9 @@ class UserDiagnosticSummary {
 
   static String _classify(DiagnosticCheckItem c) {
     final key = '${c.id} ${c.category} ${c.title}'.toLowerCase();
+    if (key.contains('icp') || key.contains('routing_icp')) {
+      return 'routing_icp';
+    }
     if (key.contains('dns') || key.contains('doh') || key.contains('resolve')) {
       return 'dns_health';
     }
@@ -262,6 +328,7 @@ class UserDiagnosticSummary {
       'dns_health': [],
       'proxy_tunnel': [],
       'network_tuning': [],
+      'routing_icp': [],
     };
     for (final c in report.checks) {
       buckets[_classify(c)]!.add(c);
@@ -426,13 +493,50 @@ class UserDiagnosticSummary {
         action: DiagnosticQuickAction.openIpCheck,
         actionLabel: isZh ? '去 IP 检测' : 'Open IP Check',
       ),
+      if (buckets['routing_icp']!.isNotEmpty)
+        buildStage(
+          id: 'routing_icp',
+          title: isZh
+              ? '活跃连接 ICP 备案与分流建议'
+              : 'Active Connections ICP & Routing Audit',
+          okText: isZh
+              ? '活跃代理连接中未发现需要改为直连的大陆 ICP 备案域名。'
+              : 'No Mainland ICP-registered domains need moving to direct rules.',
+          warnText: isZh
+              ? '检测到部分已通过大陆 ICP 备案的域名当前正在走代理，建议加入直连规则。'
+              : 'Some Mainland ICP-registered domains are currently routed via proxy.',
+          errText: isZh
+              ? '活跃连接分流审计异常，请检查当前规则集。'
+              : 'Active connection routing audit encountered an error.',
+          infoText: isZh
+              ? '已加入直连规则的大陆域名仍在沿用旧代理连接，重载后对新连接生效。'
+              : 'ICP domains are already in direct rules; reload connection to apply.',
+          defaultTips: [
+            isZh
+                ? '可在下方「活跃连接 ICP 备案直连建议」卡片中一键将域名加入当前规则集直连。'
+                : 'Use the ICP audit card below to add domains to direct rules.',
+          ],
+          action: DiagnosticQuickAction.openRouting,
+          actionLabel: isZh ? '查看路由规则' : 'Open Routing',
+        ),
     ];
 
-    final hasErr = stages.any((e) => e.status == DiagnosticStageStatus.error);
-    final hasWarn = stages.any((e) => e.status == DiagnosticStageStatus.warning);
-    final proxyStage = stages.firstWhere((e) => e.id == 'proxy_tunnel');
-    final coreStage = stages.firstWhere((e) => e.id == 'core_engine');
-    final dnsStage = stages.firstWhere((e) => e.id == 'dns_health');
+    // Sort stages stably so failed checks appear first, then warnings, info, and passed last.
+    final indexed = stages.asMap().entries.toList()
+      ..sort((a, b) {
+        final byPriority =
+            statusPriority(a.value.status).compareTo(statusPriority(b.value.status));
+        if (byPriority != 0) return byPriority;
+        return a.key.compareTo(b.key);
+      });
+    final sortedStages = indexed.map((e) => e.value).toList();
+
+    final hasErr = sortedStages.any((e) => e.status == DiagnosticStageStatus.error);
+    final hasWarn =
+        sortedStages.any((e) => e.status == DiagnosticStageStatus.warning);
+    final proxyStage = sortedStages.firstWhere((e) => e.id == 'proxy_tunnel');
+    final coreStage = sortedStages.firstWhere((e) => e.id == 'core_engine');
+    final dnsStage = sortedStages.firstWhere((e) => e.id == 'dns_health');
 
     if (hasErr || (hasWarn && !isConnected)) {
       if (coreStage.status == DiagnosticStageStatus.error) {
@@ -444,7 +548,7 @@ class UserDiagnosticSummary {
               : 'Review logs or fix your config before reconnecting.',
           primaryAction: DiagnosticQuickAction.openLogs,
           primaryActionLabel: isZh ? '查看日志' : 'View Logs',
-          stages: stages,
+          stages: sortedStages,
         );
       }
       if (dnsStage.status == DiagnosticStageStatus.error) {
@@ -456,7 +560,7 @@ class UserDiagnosticSummary {
               : 'Unable to resolve domains. Check your network or DNS settings.',
           primaryAction: DiagnosticQuickAction.openRouting,
           primaryActionLabel: isZh ? '检查路由与 DNS' : 'Check DNS',
-          stages: stages,
+          stages: sortedStages,
         );
       }
       if (!isConnected) {
@@ -468,7 +572,7 @@ class UserDiagnosticSummary {
               : 'Local network looks ready. Connect to verify node reachability.',
           primaryAction: DiagnosticQuickAction.reconnect,
           primaryActionLabel: isZh ? '立即连接' : 'Connect Now',
-          stages: stages,
+          stages: sortedStages,
         );
       }
       return UserDiagnosticSummary(
@@ -479,12 +583,12 @@ class UserDiagnosticSummary {
             : 'Switch to another healthy node or refresh your subscription.',
         primaryAction: DiagnosticQuickAction.switchNode,
         primaryActionLabel: isZh ? '切换节点' : 'Switch Node',
-        stages: stages,
+        stages: sortedStages,
       );
     }
 
     if (proxyStage.status == DiagnosticStageStatus.warning || hasWarn) {
-      final firstIssue = stages.firstWhere(
+      final firstIssue = sortedStages.firstWhere(
         (e) => e.status == DiagnosticStageStatus.warning,
         orElse: () => proxyStage,
       );
@@ -498,7 +602,7 @@ class UserDiagnosticSummary {
         primaryActionLabel: firstIssue.quickActionLabel.isNotEmpty
             ? firstIssue.quickActionLabel
             : (isZh ? '切换节点' : 'Switch Node'),
-        stages: stages,
+        stages: sortedStages,
       );
     }
 
@@ -510,7 +614,7 @@ class UserDiagnosticSummary {
           : 'Device, core, DNS, and node reachability all passed.',
       primaryAction: DiagnosticQuickAction.openIpCheck,
       primaryActionLabel: isZh ? '查看 IP 质量' : 'Check Exit IP',
-      stages: stages,
+      stages: sortedStages,
     );
   }
 }
@@ -564,9 +668,13 @@ class DiagnosticsService {
     required AppSettings settings,
     required CoreEngine engine,
     String? configJson,
+    DomainInspectorService? domainInspector,
+    bool Function(String domain)? isDomainDirect,
   }) async {
+    DiagnosticReport report;
     final exe = await findDebugExePath();
     final cfgPath = await findConfigPath();
+    DiagnosticReport? exeReport;
     if (exe != null) {
       try {
         final args = <String>[
@@ -586,18 +694,128 @@ class DiagnosticsService {
         final out = res.stdout.toString().trim();
         final jsonStart = out.indexOf('{');
         if (jsonStart >= 0) {
-          return DiagnosticReport.fromDebugExeJson(out.substring(jsonStart));
+          exeReport = DiagnosticReport.fromDebugExeJson(out.substring(jsonStart));
         }
       } catch (_) {
         // Fall through to built-in cross-platform probes if debug.exe fails.
       }
     }
-    return _runBuiltInDiagnostics(
+    report = exeReport ??
+        await _runBuiltInDiagnostics(
+          settings: settings,
+          engine: engine,
+          configJson: configJson,
+          configPath: cfgPath,
+        );
+
+    final inspector = domainInspector ?? DomainInspectorService();
+    final directChecker = isDomainDirect ?? (_) => false;
+    final icpAudit = await _runActiveConnectionsIcpAudit(
       settings: settings,
-      engine: engine,
-      configJson: configJson,
-      configPath: cfgPath,
+      inspector: inspector,
+      isDomainDirect: directChecker,
     );
+    if (icpAudit != null) {
+      report = report.withIcpAudit(
+        auditCheck: icpAudit.check,
+        items: icpAudit.items,
+      );
+    }
+    return report;
+  }
+
+  static Future<({DiagnosticCheckItem check, List<IcpProxyAuditItem> items})?>
+      _runActiveConnectionsIcpAudit({
+    required AppSettings settings,
+    required DomainInspectorService inspector,
+    required bool Function(String domain) isDomainDirect,
+  }) async {
+    final sw = Stopwatch()..start();
+    try {
+      final snap = await ClashApiClient(port: settings.clashApiPort)
+          .getConnections();
+      final proxiedDomains = <String>{};
+      for (final c in snap.connections) {
+        if (!c.isProxied || !c.isDomainHost) continue;
+        final root = DomainInspectorService.extractRegistrableDomain(c.rawHost);
+        if (root != null) proxiedDomains.add(root);
+      }
+      if (proxiedDomains.isEmpty) {
+        sw.stop();
+        return (
+          check: DiagnosticCheckItem(
+            id: 'active_connections_icp_audit',
+            title: '活跃连接 ICP 备案分流检查',
+            category: 'routing_icp',
+            severity: 'PASS',
+            durationMs: sw.elapsedMilliseconds,
+            summary: '当前没有活跃的代理域名连接。',
+          ),
+          items: const <IcpProxyAuditItem>[],
+        );
+      }
+
+      final items = await inspector.auditProxiedConnections(
+        connections: snap.connections,
+        isAlreadyDirect: isDomainDirect,
+        mixedPort: settings.mixedPort,
+        maxDomains: 15,
+      );
+      sw.stop();
+
+      final pendingDirect =
+          items.where((i) => !i.alreadyInDirectRules).toList();
+      if (pendingDirect.isNotEmpty) {
+        final preview =
+            pendingDirect.take(5).map((e) => e.rootDomain).join(', ');
+        return (
+          check: DiagnosticCheckItem(
+            id: 'active_connections_icp_audit',
+            title: '活跃连接 ICP 备案分流检查',
+            category: 'routing_icp',
+            severity: 'WARN',
+            durationMs: sw.elapsedMilliseconds,
+            summary:
+                '发现 ${pendingDirect.length} 个已备案大陆域名当前走代理：$preview${pendingDirect.length > 5 ? ' 等' : ''}',
+            recommendations: const [
+              '可在下方「活跃连接 ICP 备案直连建议」卡片中快捷加入当前规则集的直连规则，降低延迟并节省代理流量。',
+            ],
+          ),
+          items: items,
+        );
+      }
+
+      if (items.isNotEmpty) {
+        return (
+          check: DiagnosticCheckItem(
+            id: 'active_connections_icp_audit',
+            title: '活跃连接 ICP 备案分流检查',
+            category: 'routing_icp',
+            severity: 'INFO',
+            durationMs: sw.elapsedMilliseconds,
+            summary:
+                '发现 ${items.length} 个已备案大陆域名仍沿用旧代理连接（已加入直连规则，重载后对新连接生效）。',
+          ),
+          items: items,
+        );
+      }
+
+      return (
+        check: DiagnosticCheckItem(
+          id: 'active_connections_icp_audit',
+          title: '活跃连接 ICP 备案分流检查',
+          category: 'routing_icp',
+          severity: 'PASS',
+          durationMs: sw.elapsedMilliseconds,
+          summary:
+              '已检查 ${proxiedDomains.length > 15 ? 15 : proxiedDomains.length} 个活跃代理域名，未发现漏走代理的大陆 ICP 备案域名。',
+        ),
+        items: const <IcpProxyAuditItem>[],
+      );
+    } catch (_) {
+      // Clash API unreachable (e.g. disconnected) — omit ICP audit cleanly.
+      return null;
+    }
   }
 
   static Future<DiagnosticReport> _runBuiltInDiagnostics({
