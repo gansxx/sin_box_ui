@@ -15,6 +15,7 @@ import '../connections/widgets/domain_detail_sheet.dart';
 import '../core/services/clash_api_client.dart';
 import '../core/services/core_engine.dart';
 import '../diagnostics/diagnostics_dialog.dart';
+import '../routing/models/route_rule.dart';
 import '../state/app_providers.dart';
 import 'services/log_file_service.dart';
 
@@ -27,6 +28,29 @@ class LogsScreen extends ConsumerStatefulWidget {
 
 enum _ConnectionFilter { all, proxy, direct, other }
 
+enum _ConnectionSort { downloadDesc, uploadDesc, newest }
+
+class _AggregatedDomainGroup {
+  _AggregatedDomainGroup({
+    required this.key,
+    required this.sampleConnection,
+    this.rootDomain,
+  });
+
+  final String key;
+  final String? rootDomain;
+  final ActiveConnection sampleConnection;
+  int count = 0;
+  int proxyCount = 0;
+  int directCount = 0;
+  int otherCount = 0;
+  int upload = 0;
+  int download = 0;
+  DateTime? latestStart;
+  final Set<String> hosts = {};
+  final Set<String> processes = {};
+}
+
 class _LogsScreenState extends ConsumerState<LogsScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
@@ -36,6 +60,10 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
 
   String _levelFilter = 'all';
   _ConnectionFilter _connFilter = _ConnectionFilter.all;
+  _ConnectionSort _connSort = _ConnectionSort.downloadDesc;
+  bool _connPaused = false;
+  List<ActiveConnection>? _connPausedSnapshot;
+  bool _connGrouped = false;
   bool _checkingIcpBatch = false;
   bool _autoIcpBusy = false;
   final Set<String> _autoIcpAttempted = {};
@@ -72,6 +100,7 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
   }
 
   Future<void> _fetchConnections() async {
+    if (_connPaused) return;
     final conn = ref.read(connectionProvider);
     if (!conn.isConnected) {
       if (mounted) setState(() => _connections = const []);
@@ -586,16 +615,23 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
         ref.watch(connectionProvider.select((c) => c.isConnected));
     final configDirty = ref.watch(configDirtyProvider);
 
-    final totalCount = _connections.length;
-    final proxyCount =
-        _connections.where((c) => c.category == ConnectionCategory.proxy).length;
-    final directCount =
-        _connections.where((c) => c.category == ConnectionCategory.direct).length;
-    final otherCount =
-        _connections.where((c) => c.category == ConnectionCategory.other).length;
+    final activeConnections = (_connPaused && _connPausedSnapshot != null)
+        ? _connPausedSnapshot!
+        : _connections;
+
+    final totalCount = activeConnections.length;
+    final proxyCount = activeConnections
+        .where((c) => c.category == ConnectionCategory.proxy)
+        .length;
+    final directCount = activeConnections
+        .where((c) => c.category == ConnectionCategory.direct)
+        .length;
+    final otherCount = activeConnections
+        .where((c) => c.category == ConnectionCategory.other)
+        .length;
 
     final connQuery = _connSearchCtrl.text.trim().toLowerCase();
-    final filtered = _connections.where((c) {
+    final filtered = activeConnections.where((c) {
       if (_connFilter == _ConnectionFilter.proxy &&
           c.category != ConnectionCategory.proxy) {
         return false;
@@ -616,6 +652,23 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
       }
       return true;
     }).toList();
+
+    filtered.sort((a, b) {
+      switch (_connSort) {
+        case _ConnectionSort.downloadDesc:
+          final byDown = b.download.compareTo(a.download);
+          return byDown != 0 ? byDown : b.upload.compareTo(a.upload);
+        case _ConnectionSort.uploadDesc:
+          final byUp = b.upload.compareTo(a.upload);
+          return byUp != 0 ? byUp : b.download.compareTo(a.download);
+        case _ConnectionSort.newest:
+          final at = a.start ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final bt = b.start ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return bt.compareTo(at);
+      }
+    });
+
+    final grouped = _connGrouped ? _aggregateByDomain(filtered) : const <_AggregatedDomainGroup>[];
 
     return Column(
       children: [
@@ -720,8 +773,50 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
                       setState(() => _connFilter = _ConnectionFilter.other),
                   visualDensity: VisualDensity.compact,
                 ),
+              FilterChip(
+                avatar: const Icon(Icons.layers_outlined, size: 15),
+                label: Text(
+                  s.isZh ? '按域名聚合' : 'Group by Domain',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                selected: _connGrouped,
+                onSelected: (v) => setState(() => _connGrouped = v),
+                visualDensity: VisualDensity.compact,
+              ),
+              Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<_ConnectionSort>(
+                    value: _connSort,
+                    isDense: true,
+                    style: TextStyle(fontSize: 12, color: cs.onSurface),
+                    items: [
+                      DropdownMenuItem(
+                        value: _ConnectionSort.downloadDesc,
+                        child: Text(s.isZh ? '按下载流量' : 'Download'),
+                      ),
+                      DropdownMenuItem(
+                        value: _ConnectionSort.uploadDesc,
+                        child: Text(s.isZh ? '按上传流量' : 'Upload'),
+                      ),
+                      DropdownMenuItem(
+                        value: _ConnectionSort.newest,
+                        child: Text(s.isZh ? '按最新建立' : 'Newest'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _connSort = v);
+                    },
+                  ),
+                ),
+              ),
               SizedBox(
-                width: 210,
+                width: 195,
                 height: 36,
                 child: TextField(
                   controller: _connSearchCtrl,
@@ -734,6 +829,34 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
                     contentPadding: const EdgeInsets.symmetric(vertical: 0),
                   ),
                 ),
+              ),
+              IconButton.filledTonal(
+                tooltip: _connPaused
+                    ? (s.isZh ? '恢复刷新' : 'Resume refresh')
+                    : (s.isZh ? '暂停刷新' : 'Pause refresh'),
+                onPressed: () {
+                  setState(() {
+                    if (_connPaused) {
+                      _connPaused = false;
+                      _connPausedSnapshot = null;
+                      unawaited(_fetchConnections());
+                    } else {
+                      _connPaused = true;
+                      _connPausedSnapshot = List<ActiveConnection>.from(_connections);
+                    }
+                  });
+                },
+                icon: Icon(
+                  _connPaused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                  size: 18,
+                ),
+              ),
+              IconButton.outlined(
+                tooltip: s.isZh ? '断开全部连接' : 'Close all connections',
+                onPressed: !isConnected || activeConnections.isEmpty
+                    ? null
+                    : () => _confirmCloseAllConnections(s),
+                icon: const Icon(Icons.link_off_rounded, size: 18),
               ),
               FilledButton.tonalIcon(
                 onPressed: _checkingIcpBatch || proxyCount == 0
@@ -754,11 +877,28 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
             ],
           ),
         ),
+        if (_connPaused)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                s.isZh
+                    ? '⏸ 已暂停自动刷新（当前展示冻结快照）'
+                    : '⏸ Refresh paused (showing snapshot)',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: AppTheme.accentAmber,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
         Expanded(
-          child: filtered.isEmpty
+          child: (_connGrouped ? grouped.isEmpty : filtered.isEmpty)
               ? Center(
                   child: Text(
-                    _connections.isEmpty
+                    activeConnections.isEmpty
                         ? s.noConnections
                         : (s.isZh
                             ? '当前分类或搜索条件下无匹配连接'
@@ -769,19 +909,328 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
               : SelectionArea(
                   child: ListView.separated(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                    itemCount: filtered.length,
+                    itemCount: _connGrouped ? grouped.length : filtered.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
-                    itemBuilder: (context, idx) => _buildConnectionCard(
-                      filtered[idx],
-                      inspector,
-                      settingsNotifier,
-                      s,
-                      cs,
-                    ),
+                    itemBuilder: (context, idx) => _connGrouped
+                        ? _buildAggregatedDomainCard(
+                            grouped[idx],
+                            inspector,
+                            settingsNotifier,
+                            s,
+                            cs,
+                          )
+                        : _buildConnectionCard(
+                            filtered[idx],
+                            inspector,
+                            settingsNotifier,
+                            s,
+                            cs,
+                          ),
                   ),
                 ),
         ),
       ],
+    );
+  }
+
+  List<_AggregatedDomainGroup> _aggregateByDomain(List<ActiveConnection> conns) {
+    final map = <String, _AggregatedDomainGroup>{};
+    for (final c in conns) {
+      final root = c.isDomainHost
+          ? DomainInspectorService.extractRegistrableDomain(c.rawHost)
+          : null;
+      final key = root ?? (c.rawHost.isNotEmpty ? c.rawHost : c.host);
+      final grp = map.putIfAbsent(
+        key,
+        () => _AggregatedDomainGroup(
+          key: key,
+          rootDomain: root,
+          sampleConnection: c,
+        ),
+      );
+      grp.count++;
+      if (c.category == ConnectionCategory.proxy) {
+        grp.proxyCount++;
+      } else if (c.category == ConnectionCategory.direct) {
+        grp.directCount++;
+      } else {
+        grp.otherCount++;
+      }
+      grp.upload += c.upload;
+      grp.download += c.download;
+      if (c.rawHost.isNotEmpty) grp.hosts.add(c.rawHost);
+      if (c.process.isNotEmpty) grp.processes.add(c.process);
+      if (c.start != null &&
+          (grp.latestStart == null || c.start!.isAfter(grp.latestStart!))) {
+        grp.latestStart = c.start;
+      }
+    }
+    final list = map.values.toList();
+    list.sort((a, b) {
+      switch (_connSort) {
+        case _ConnectionSort.downloadDesc:
+          final byDown = b.download.compareTo(a.download);
+          return byDown != 0 ? byDown : b.upload.compareTo(a.upload);
+        case _ConnectionSort.uploadDesc:
+          final byUp = b.upload.compareTo(a.upload);
+          return byUp != 0 ? byUp : b.download.compareTo(a.download);
+        case _ConnectionSort.newest:
+          final at = a.latestStart ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final bt = b.latestStart ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return bt.compareTo(at);
+      }
+    });
+    return list;
+  }
+
+  Future<void> _confirmCloseAllConnections(AppStrings s) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.isZh ? '断开全部活跃连接' : 'Close All Connections'),
+        content: Text(
+          s.isZh
+              ? '将通过 Clash API 中断当前所有连接，应用会在需要时自动重连。'
+              : 'All active connections will be closed via Clash API.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.isZh ? '取消' : 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.isZh ? '确认断开' : 'Close All'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final port = ref.read(settingsProvider).clashApiPort;
+    final closed = await ClashApiClient(port: port).closeAllConnections();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          closed
+              ? (s.isZh ? '已断开全部活跃连接' : 'All connections closed')
+              : (s.isZh ? '操作失败，请检查 Clash API' : 'Failed to close connections'),
+        ),
+      ),
+    );
+    unawaited(_fetchConnections());
+  }
+
+  Future<void> _closeSingleConnection(ActiveConnection c, AppStrings s) async {
+    final port = ref.read(settingsProvider).clashApiPort;
+    final ok = await ClashApiClient(port: port).closeConnection(c.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Text(
+          ok
+              ? (s.isZh ? '已关闭连接：${c.rawHost}' : 'Closed ${c.rawHost}')
+              : (s.isZh ? '关闭连接失败' : 'Failed to close connection'),
+        ),
+      ),
+    );
+    if (ok && _connPaused && _connPausedSnapshot != null) {
+      setState(() {
+        _connPausedSnapshot =
+            _connPausedSnapshot!.where((e) => e.id != c.id).toList();
+      });
+    } else {
+      unawaited(_fetchConnections());
+    }
+  }
+
+  Future<void> _addProcessRule(
+    String processName,
+    RouteRuleAction action,
+    AppStrings s,
+  ) async {
+    final res = await ref
+        .read(settingsProvider.notifier)
+        .addProcessRuleToActiveGroup(processName, action);
+    if (!mounted) return;
+    final isConnected = ref.read(connectionProvider).isConnected;
+    if (res.added && isConnected) {
+      ref.read(configDirtyProvider.notifier).state = true;
+    }
+    final actionText = action == RouteRuleAction.direct
+        ? (s.isZh ? '直连' : 'direct')
+        : (s.isZh ? '代理' : 'proxy');
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          res.added
+              ? (s.isZh
+                  ? '已将进程「${res.processName}」加入「${res.groupName}」$actionText规则'
+                  : 'Added process ${res.processName} to $actionText rules')
+              : (s.isZh
+                  ? '进程「${res.processName}」已存在$actionText规则中'
+                  : 'Process rule already exists'),
+        ),
+        action: (res.added && isConnected)
+            ? SnackBarAction(
+                label: s.isZh ? '立即重载' : 'Reload',
+                onPressed: () {
+                  ref.read(connectionProvider.notifier).applyConfigChanges();
+                },
+              )
+            : null,
+      ),
+    );
+  }
+
+  Widget _buildAggregatedDomainCard(
+    _AggregatedDomainGroup grp,
+    DomainInspectorService inspector,
+    SettingsNotifier settingsNotifier,
+    AppStrings s,
+    ColorScheme cs,
+  ) {
+    final rootDomain = grp.rootDomain;
+    final icp =
+        rootDomain != null ? inspector.peekCachedIcp(rootDomain) : null;
+    final hasIcpProxyMatch =
+        rootDomain != null && icp != null && icp.hasIcp && grp.proxyCount > 0;
+    final alreadyDirect = hasIcpProxyMatch &&
+        settingsNotifier.isDomainCoveredByActiveDirectRules(rootDomain);
+    final routeColor = grp.proxyCount > 0
+        ? AppTheme.primaryIndigo
+        : (grp.directCount > 0 ? AppTheme.primaryEmerald : AppTheme.accentRed);
+
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: (hasIcpProxyMatch && !alreadyDirect)
+              ? AppTheme.accentAmber.withValues(alpha: 0.5)
+              : cs.outlineVariant.withValues(alpha: 0.35),
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () =>
+            showDomainDetailSheet(context, ref, connection: grp.sampleConnection),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: routeColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '${grp.count} ${s.isZh ? '条' : 'conns'}',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontFamily: AppTheme.monoFont,
+                        fontWeight: FontWeight.w800,
+                        color: routeColor,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      grp.key,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.monoFont,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '↑ ${formatBytes(grp.upload)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontFamily: AppTheme.monoFont,
+                        ),
+                      ),
+                      Text(
+                        '↓ ${formatBytes(grp.download)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontFamily: AppTheme.monoFont,
+                          color: AppTheme.primaryEmerald,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    [
+                      if (grp.proxyCount > 0) 'Proxy: ${grp.proxyCount}',
+                      if (grp.directCount > 0) 'Direct: ${grp.directCount}',
+                      if (grp.otherCount > 0) 'Other: ${grp.otherCount}',
+                      if (grp.processes.isNotEmpty)
+                        grp.processes.take(3).join(', '),
+                    ].join(' · '),
+                    style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+                  ),
+                  if (hasIcpProxyMatch) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: AppTheme.accentAmber.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'ICP已备案${icp.licence != null ? ' · ${icp.licence}' : ''}',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.accentAmber,
+                        ),
+                      ),
+                    ),
+                    if (!alreadyDirect)
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          minimumSize: const Size(0, 26),
+                          backgroundColor: AppTheme.primaryEmerald.withValues(alpha: 0.16),
+                          foregroundColor: AppTheme.primaryEmerald,
+                        ),
+                        onPressed: () => _addDomainDirect(rootDomain, s),
+                        icon: const Icon(Icons.add_rounded, size: 14),
+                        label: Text(
+                          s.isZh ? '设为直连' : 'Set Direct',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1004,6 +1453,65 @@ class _LogsScreenState extends ConsumerState<LogsScreen>
                       s.isZh ? '域名详情' : 'Details',
                       style: const TextStyle(fontSize: 11),
                     ),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: s.isZh ? '更多操作' : 'More actions',
+                    padding: EdgeInsets.zero,
+                    iconSize: 18,
+                    icon: Icon(
+                      Icons.more_horiz_rounded,
+                      size: 18,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'details':
+                          showDomainDetailSheet(context, ref, connection: c);
+                        case 'close':
+                          unawaited(_closeSingleConnection(c, s));
+                        case 'domain_direct':
+                          final dom = DomainInspectorService.extractRegistrableDomain(c.rawHost) ?? c.rawHost;
+                          if (dom.isNotEmpty) {
+                            unawaited(_addDomainDirect(dom, s));
+                          }
+                        case 'proc_direct':
+                          if (c.process.isNotEmpty) {
+                            unawaited(_addProcessRule(c.process, RouteRuleAction.direct, s));
+                          }
+                        case 'proc_proxy':
+                          if (c.process.isNotEmpty) {
+                            unawaited(_addProcessRule(c.process, RouteRuleAction.proxy, s));
+                          }
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'details',
+                        child: Text(s.isZh ? '查询域名详情' : 'Domain Details'),
+                      ),
+                      if (c.isDomainHost)
+                        PopupMenuItem(
+                          value: 'domain_direct',
+                          child: Text(s.isZh ? '将该域名加入直连' : 'Add Domain to Direct'),
+                        ),
+                      if (c.process.isNotEmpty) ...[
+                        PopupMenuItem(
+                          value: 'proc_direct',
+                          child: Text(s.isZh ? '进程「${c.process}」设为直连' : 'Process Direct'),
+                        ),
+                        PopupMenuItem(
+                          value: 'proc_proxy',
+                          child: Text(s.isZh ? '进程「${c.process}」设为代理' : 'Process Proxy'),
+                        ),
+                      ],
+                      PopupMenuItem(
+                        value: 'close',
+                        child: Text(
+                          s.isZh ? '关闭此连接' : 'Close Connection',
+                          style: const TextStyle(color: AppTheme.accentRed),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

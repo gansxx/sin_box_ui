@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/config/app_build_info.dart';
 import 'core/l10n/app_strings.dart';
 import 'core/theme/app_theme.dart';
+import 'features/core/services/windows_tray_service.dart';
 import 'features/diagnostics/diagnostics_dialog.dart';
 import 'features/home/home_screen.dart';
 import 'features/ip_check/ip_check_screen.dart';
@@ -89,8 +91,38 @@ class _MainShellState extends ConsumerState<_MainShell> {
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(ref.read(domainInspectorProvider).ensurePersistentCacheLoaded());
       unawaited(ref.read(updateProvider.notifier).checkOnStartup());
       unawaited(ref.read(surveyProvider.notifier).loadActiveSurveys());
+      if (Platform.isWindows) {
+        WindowsTrayService.instance.init(
+          onToggleConnect: () => ref.read(connectionProvider.notifier).toggle(),
+          onSwitchRoutingMode: (mode) =>
+              ref.read(connectionProvider.notifier).switchRoutingMode(mode),
+          onSelectNode: (nodeId) async {
+            final prof = ref.read(profilesProvider).activeProfile;
+            if (prof == null) return;
+            final node = prof.nodes.where((n) => n.id == nodeId).firstOrNull;
+            if (node != null) {
+              await ref.read(connectionProvider.notifier).switchNode(prof, node);
+            }
+          },
+          onOpenDiagnostics: () async {
+            if (!mounted) return;
+            await showDiagnosticsDialog(context, ref);
+          },
+          onQuitRequested: () async {
+            try {
+              await ref
+                  .read(connectionProvider.notifier)
+                  .disconnect()
+                  .timeout(const Duration(seconds: 6));
+            } catch (_) {}
+            await WindowsTrayService.instance.quitApp();
+          },
+        );
+        _syncTrayState();
+      }
       if (ref.read(settingsProvider).analyticsEnabled) {
         unawaited(
           ref.read(analyticsClientProvider).capture(
@@ -100,6 +132,34 @@ class _MainShellState extends ConsumerState<_MainShell> {
         );
       }
     });
+  }
+
+  void _syncTrayState() {
+    if (!Platform.isWindows || !mounted) return;
+    final settings = ref.read(settingsProvider);
+    final conn = ref.read(connectionProvider);
+    final profile = ref.read(profilesProvider).activeProfile;
+    final activeNode = profile?.selectedNode;
+    final displayTag =
+        conn.proxySelectedTag ?? conn.autoSelectedNodeTag ?? activeNode?.tag ?? '';
+    final nodes = profile?.nodes
+            .map((n) => (
+                  id: n.id,
+                  tag: n.tag,
+                  selected: n.id == profile.selectedNodeId,
+                ))
+            .toList() ??
+        const <({String id, String tag, bool selected})>[];
+    unawaited(
+      WindowsTrayService.instance.syncState(
+        connected: conn.isConnected,
+        routingMode: settings.routingMode,
+        activeNode: displayTag,
+        minimizeToTray: settings.minimizeToTray,
+        isZh: settings.locale == AppLocale.zh,
+        nodes: nodes,
+      ),
+    );
   }
 
   void _selectTab(int i) {
@@ -195,6 +255,12 @@ class _MainShellState extends ConsumerState<_MainShell> {
         }
       },
     );
+
+    if (Platform.isWindows) {
+      ref.listen(connectionProvider, (_, _) => _syncTrayState());
+      ref.listen(settingsProvider, (_, _) => _syncTrayState());
+      ref.listen(profilesProvider, (_, _) => _syncTrayState());
+    }
 
     final index = ref.watch(navIndexProvider);
     final locale = ref.watch(settingsProvider.select((s) => s.locale));

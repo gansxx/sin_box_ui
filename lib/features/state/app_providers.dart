@@ -422,6 +422,100 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     );
   }
 
+  static const String customProcessDirectRuleId = 'custom_process_direct_rules';
+  static const String customProcessProxyRuleId = 'custom_process_proxy_rules';
+
+  Future<
+      ({
+        bool added,
+        bool alreadyExists,
+        String groupName,
+        String processName,
+      })> addProcessRuleToActiveGroup(
+    String processName,
+    RouteRuleAction action,
+  ) async {
+    final trimmed = processName.trim();
+    final groupName = state.activeRouteGroup?.name ?? '当前规则集';
+    if (trimmed.isEmpty ||
+        (action != RouteRuleAction.direct &&
+            action != RouteRuleAction.proxy)) {
+      return (
+        added: false,
+        alreadyExists: false,
+        groupName: groupName,
+        processName: trimmed,
+      );
+    }
+    final ruleId = action == RouteRuleAction.direct
+        ? customProcessDirectRuleId
+        : customProcessProxyRuleId;
+    final ruleName =
+        action == RouteRuleAction.direct ? '自定义进程直连' : '自定义进程代理';
+    final lowerTarget = trimmed.toLowerCase();
+
+    var alreadyExists = false;
+    for (final r in state.effectiveRouteRules) {
+      if (r.enabled &&
+          !r.invert &&
+          r.matchType == RouteMatchType.processName &&
+          r.action == action &&
+          r.values.any((v) => v.trim().toLowerCase() == lowerTarget)) {
+        alreadyExists = true;
+        break;
+      }
+    }
+    if (alreadyExists) {
+      return (
+        added: false,
+        alreadyExists: true,
+        groupName: groupName,
+        processName: trimmed,
+      );
+    }
+
+    await _mutateActiveRouteGroup((current) {
+      final list = [...current];
+      final existingIdx = list.indexWhere(
+        (r) =>
+            r.id == ruleId &&
+            r.matchType == RouteMatchType.processName &&
+            r.action == action,
+      );
+      if (existingIdx >= 0) {
+        final existing = list[existingIdx];
+        final values = [...existing.values];
+        if (!values.any((v) => v.trim().toLowerCase() == lowerTarget)) {
+          values.add(trimmed);
+        }
+        list[existingIdx] = existing.copyWith(enabled: true, values: values);
+      } else {
+        final newRule = RouteRule(
+          id: ruleId,
+          name: ruleName,
+          enabled: true,
+          matchType: RouteMatchType.processName,
+          values: [trimmed],
+          action: action,
+          remark: '由活跃连接快捷添加（TUN 模式生效）',
+        );
+        final privateIdx = list.indexWhere(
+          (r) => r.matchType == RouteMatchType.ipIsPrivate,
+        );
+        final insertIdx = privateIdx >= 0 ? privateIdx + 1 : 0;
+        list.insert(insertIdx, newRule);
+      }
+      return list;
+    });
+
+    return (
+      added: true,
+      alreadyExists: false,
+      groupName: state.activeRouteGroup?.name ?? groupName,
+      processName: trimmed,
+    );
+  }
+
   Future<void> addRouteRule(RouteRule rule) async {
     await _mutateActiveRouteGroup((list) => [...list, rule]);
   }
@@ -609,8 +703,24 @@ class ProfilesState {
 }
 
 class ProfilesNotifier extends StateNotifier<ProfilesState> {
-  ProfilesNotifier() : super(const ProfilesState()) {
+  ProfilesNotifier({Ref? ref})
+      : _ref = ref,
+        super(const ProfilesState()) {
     unawaited(_load());
+  }
+
+  final Ref? _ref;
+
+  ({int? port, bool preferProxy}) _proxyHint() {
+    final ref = _ref;
+    if (ref == null) return (port: null, preferProxy: false);
+    try {
+      final conn = ref.read(connectionProvider);
+      final settings = ref.read(settingsProvider);
+      return (port: settings.mixedPort, preferProxy: conn.isConnected);
+    } catch (_) {
+      return (port: null, preferProxy: false);
+    }
   }
 
   Future<void> _load() async {
@@ -664,9 +774,12 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
       ProxyProfile profile;
       if ((trimmed.startsWith('http://') || trimmed.startsWith('https://')) &&
           !trimmed.contains('\n')) {
+        final hint = _proxyHint();
         profile = (await ProxyUriParser.fetchSubscription(
           trimmed,
           customName: customName,
+          localProxyPort: hint.port,
+          preferProxy: hint.preferProxy,
         ))
             .copyWith(autoFailover: autoFailover);
       } else {
@@ -780,9 +893,12 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
 
     state = state.copyWith(busy: true);
     try {
+      final hint = _proxyHint();
       final fetched = await ProxyUriParser.fetchSubscription(
         target.subscriptionUrl!,
         customName: target.name,
+        localProxyPort: hint.port,
+        preferProxy: hint.preferProxy,
       );
       final updatedProfile = target.copyWith(
         nodes: fetched.nodes,
@@ -1052,7 +1168,7 @@ class ProfilesNotifier extends StateNotifier<ProfilesState> {
 
 final profilesProvider =
     StateNotifierProvider<ProfilesNotifier, ProfilesState>((ref) {
-  return ProfilesNotifier();
+  return ProfilesNotifier(ref: ref);
 });
 
 // ---------------------------------------------------------------------------
@@ -2209,6 +2325,7 @@ class UpdateStateData {
     this.updating = false,
     this.bannerDismissed = false,
     this.downloadProgress,
+    this.downloadDetail,
     this.result,
     this.statusMessage,
   });
@@ -2217,6 +2334,7 @@ class UpdateStateData {
   final bool updating;
   final bool bannerDismissed;
   final double? downloadProgress;
+  final String? downloadDetail;
   final UpdateCheckResult? result;
   final String? statusMessage;
 
@@ -2226,6 +2344,7 @@ class UpdateStateData {
     bool? bannerDismissed,
     double? downloadProgress,
     bool clearProgress = false,
+    String? downloadDetail,
     UpdateCheckResult? result,
     String? statusMessage,
     bool clearStatus = false,
@@ -2236,6 +2355,8 @@ class UpdateStateData {
       bannerDismissed: bannerDismissed ?? this.bannerDismissed,
       downloadProgress:
           clearProgress ? null : (downloadProgress ?? this.downloadProgress),
+      downloadDetail:
+          clearProgress ? null : (downloadDetail ?? this.downloadDetail),
       result: result ?? this.result,
       statusMessage: clearStatus ? null : (statusMessage ?? this.statusMessage),
     );
@@ -2269,7 +2390,13 @@ class UpdateNotifier extends StateNotifier<UpdateStateData> {
     } else {
       state = state.copyWith(checking: true);
     }
-    final res = await _service.checkForUpdates(preferReleases: preferReleases);
+    final settings = _ref.read(settingsProvider);
+    final isConnected = _ref.read(connectionProvider).isConnected;
+    final res = await _service.checkForUpdates(
+      preferReleases: preferReleases,
+      localProxyPort: settings.mixedPort,
+      preferProxy: isConnected,
+    );
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(
@@ -2297,8 +2424,12 @@ class UpdateNotifier extends StateNotifier<UpdateStateData> {
   Future<void> launchStandaloneUpdater({bool force = false}) async {
     state = state.copyWith(updating: true, clearStatus: true, clearProgress: true);
     try {
+      final settings = _ref.read(settingsProvider);
+      final isConnected = _ref.read(connectionProvider).isConnected;
       await _service.launchExternalWindowsUpdater(
         asset: state.result?.selectedAsset,
+        remoteVersion: state.result?.remoteVersion,
+        proxyUrl: isConnected ? 'http://127.0.0.1:${settings.mixedPort}' : null,
         force: force,
         exitApp: true,
         onBeforeExit: () async {
@@ -2358,13 +2489,26 @@ class UpdateNotifier extends StateNotifier<UpdateStateData> {
           );
         }
       } else if (Platform.isWindows) {
+        final settings = _ref.read(settingsProvider);
+        final isConnected = _ref.read(connectionProvider).isConnected;
         await _service.downloadAndApplyWindowsRelease(
           asset,
+          localProxyPort: settings.mixedPort,
+          preferProxy: isConnected,
+          remoteVersion: res.remoteVersion,
           onBeforeExit: () async {
             await _ref.read(connectionProvider.notifier).disconnect();
           },
           onProgress: (p) {
             if (mounted) state = state.copyWith(downloadProgress: p);
+          },
+          onProgressDetail: (p, detail) {
+            if (mounted) {
+              state = state.copyWith(
+                downloadProgress: p,
+                downloadDetail: detail,
+              );
+            }
           },
         );
       }

@@ -221,6 +221,30 @@ class ClashApiClient {
     );
   }
 
+  Future<bool> closeConnection(String id) async {
+    if (id.trim().isEmpty) return false;
+    final encodedId = Uri.encodeComponent(id.trim());
+    try {
+      final response = await http
+          .delete(Uri.parse('$_baseUrl/connections/$encodedId'))
+          .timeout(const Duration(seconds: 4));
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> closeAllConnections() async {
+    try {
+      final response = await http
+          .delete(Uri.parse('$_baseUrl/connections'))
+          .timeout(const Duration(seconds: 4));
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<String?> getSelectedProxyName(String groupTag) async {
     final encodedGroup = Uri.encodeComponent(groupTag);
     try {

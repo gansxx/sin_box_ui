@@ -4,11 +4,11 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/config/app_build_info.dart';
+import '../../core/services/local_proxy_helper.dart';
 import 'app_update_policy.dart';
 
 class IncomingCommit {
@@ -38,6 +38,7 @@ class UpdateCheckResult {
     this.releasePageUrl,
     this.selectedAsset,
     this.repoRoot,
+    this.transportRoute,
     this.error,
   });
 
@@ -54,6 +55,7 @@ class UpdateCheckResult {
   final String? releasePageUrl;
   final ReleaseAssetInfo? selectedAsset;
   final String? repoRoot;
+  final String? transportRoute;
   final String? error;
 }
 
@@ -86,17 +88,32 @@ class SelfUpdateService {
     return null;
   }
 
-  Future<UpdateCheckResult> checkForUpdates({bool preferReleases = false}) async {
+  Future<UpdateCheckResult> checkForUpdates({
+    bool preferReleases = false,
+    int? localProxyPort,
+    bool preferProxy = false,
+  }) async {
     if (!preferReleases && !Platform.isAndroid) {
       final repoRoot = await _findGitRepoRoot();
       if (repoRoot != null) {
-        return _checkGitUpdate(repoRoot);
+        return _checkGitUpdate(
+          repoRoot,
+          localProxyPort: localProxyPort,
+          preferProxy: preferProxy,
+        );
       }
     }
-    return _checkGithubApiUpdate();
+    return _checkGithubApiUpdate(
+      localProxyPort: localProxyPort,
+      preferProxy: preferProxy,
+    );
   }
 
-  Future<UpdateCheckResult> _checkGitUpdate(String repoRoot) async {
+  Future<UpdateCheckResult> _checkGitUpdate(
+    String repoRoot, {
+    int? localProxyPort,
+    bool preferProxy = false,
+  }) async {
     try {
       final branchRes = await Process.run(
         'git',
@@ -140,7 +157,10 @@ class SelfUpdateService {
         workingDirectory: repoRoot,
       );
       if (remoteHashRes.exitCode != 0) {
-        return _checkGithubApiUpdate();
+        return _checkGithubApiUpdate(
+          localProxyPort: localProxyPort,
+          preferProxy: preferProxy,
+        );
       }
       final remoteHash = remoteHashRes.stdout.toString().trim();
 
@@ -203,7 +223,10 @@ class SelfUpdateService {
     return const ['arm64-v8a'];
   }
 
-  Future<UpdateCheckResult> _checkGithubApiUpdate() async {
+  Future<UpdateCheckResult> _checkGithubApiUpdate({
+    int? localProxyPort,
+    bool preferProxy = false,
+  }) async {
     const owner = AppBuildInfo.githubOwner;
     const repo = AppBuildInfo.githubRepo;
     final currentCommit = AppBuildInfo.appCommit == 'dev'
@@ -215,19 +238,20 @@ class SelfUpdateService {
                 : AppBuildInfo.appCommit.length,
           );
     try {
-      final relRes = await http
-          .get(
-            Uri.parse('https://api.github.com/repos/$owner/$repo/releases/latest'),
-            headers: const {
-              'Accept': 'application/vnd.github+json',
-              'X-GitHub-Api-Version': '2022-11-28',
-              'User-Agent': 'SingBoxUI/${AppBuildInfo.appVersion}',
-            },
-          )
-          .timeout(const Duration(seconds: 15));
+      final relRes = await LocalProxyHelper.getBytesWithProxyFallback(
+        Uri.parse('https://api.github.com/repos/$owner/$repo/releases/latest'),
+        headers: const {
+          'Accept': 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'SingBoxUI/${AppBuildInfo.appVersion}',
+        },
+        preferredMixedPort: localProxyPort,
+        preferProxy: preferProxy,
+        timeout: const Duration(seconds: 15),
+      );
 
       if (relRes.statusCode == 200) {
-        final rel = jsonDecode(relRes.body) as Map<String, dynamic>;
+        final rel = jsonDecode(utf8.decode(relRes.bodyBytes)) as Map<String, dynamic>;
         final tag = (rel['tag_name'] ?? '').toString().trim();
         final hasUpdate =
             AppUpdatePolicy.isNewerVersion(tag, AppBuildInfo.appVersion);
@@ -275,6 +299,7 @@ class SelfUpdateService {
           downloadUrl: selected?.downloadUrl ?? htmlUrl,
           releasePageUrl: htmlUrl,
           selectedAsset: selected,
+          transportRoute: relRes.routeLabel,
         );
       }
 
@@ -285,6 +310,7 @@ class SelfUpdateService {
         remoteVersion: 'unknown',
         hasUpdate: false,
         releasePageUrl: '${AppBuildInfo.githubRepoUrl}/releases/latest',
+        transportRoute: relRes.routeLabel,
         error: 'GitHub Releases API HTTP ${relRes.statusCode}',
       );
     } catch (e) {
@@ -331,6 +357,9 @@ class SelfUpdateService {
     required String exeName,
     required int waitPid,
     String? assetUrl,
+    String? remoteVersion,
+    String? proxyUrl,
+    String? applyZipPath,
     String? sha256Digest,
     String? logFile,
     bool force = false,
@@ -349,6 +378,15 @@ class SelfUpdateService {
       '--wait-pid',
       '$waitPid',
       if (assetUrl != null && assetUrl.isNotEmpty) ...['--asset-url', assetUrl],
+      if (remoteVersion != null && remoteVersion.isNotEmpty) ...[
+        '--remote-version',
+        remoteVersion,
+      ],
+      if (proxyUrl != null && proxyUrl.isNotEmpty) ...['--proxy', proxyUrl],
+      if (applyZipPath != null && applyZipPath.isNotEmpty) ...[
+        '--apply-zip',
+        applyZipPath,
+      ],
       if (sha256Digest != null && sha256Digest.isNotEmpty) ...[
         '--sha256',
         sha256Digest,
@@ -383,6 +421,8 @@ class SelfUpdateService {
   /// can upgrade the entire application directory (including itself) cleanly.
   Future<void> launchExternalWindowsUpdater({
     ReleaseAssetInfo? asset,
+    String? proxyUrl,
+    String? remoteVersion,
     required Future<void> Function() onBeforeExit,
     bool force = false,
     bool exitApp = true,
@@ -422,6 +462,8 @@ class SelfUpdateService {
       exeName: exeName,
       waitPid: exitApp ? pid : 0,
       assetUrl: asset?.downloadUrl,
+      remoteVersion: remoteVersion,
+      proxyUrl: proxyUrl,
       sha256Digest: AppUpdatePolicy.normalizeSha256Digest(asset?.sha256Digest),
       logFile: logFile,
       force: force,
@@ -462,26 +504,22 @@ class SelfUpdateService {
     }
   }
 
-  /// Downloads a trusted GitHub Windows Release ZIP, verifies SHA-256 when provided,
-  /// stages extraction, launches a detached updater script, and exits cleanly.
-  /// Prefers the dedicated native `sin_box_updater.exe` whenever available.
+  /// Downloads a trusted GitHub Windows Release ZIP **before** disconnecting
+  /// `sing-box`, verifies SHA-256 locally, and then hands off the verified ZIP
+  /// to the relocated native `sin_box_updater.exe` (`--apply-zip`) so the entire
+  /// install directory (including `sin_box_updater.exe`, `debug.exe`, and
+  /// `sing-box.exe`) is cleanly replaced even when `SinBox UI` is the only proxy.
   Future<void> downloadAndApplyWindowsRelease(
     ReleaseAssetInfo asset, {
     required Future<void> Function() onBeforeExit,
+    int? localProxyPort,
+    bool preferProxy = false,
+    String? remoteVersion,
     void Function(double progress)? onProgress,
+    void Function(double progress, String detail)? onProgressDetail,
   }) async {
     if (!AppUpdatePolicy.isTrustedGitHubDownloadUrl(asset.downloadUrl)) {
       throw StateError('Untrusted download URL: ${asset.downloadUrl}');
-    }
-
-    final updaterExe = await findWindowsUpdaterExe();
-    if (updaterExe != null) {
-      await launchExternalWindowsUpdater(
-        asset: asset,
-        onBeforeExit: onBeforeExit,
-        exitApp: true,
-      );
-      return;
     }
 
     final tmpRoot = await getTemporaryDirectory();
@@ -495,63 +533,164 @@ class SelfUpdateService {
     final zipFile = File(p.join(updateDir.path, safeName));
     final extractDir = Directory(p.join(updateDir.path, 'extracted'));
 
-    // Follow redirects manually and validate every hop is a trusted GitHub HTTPS host.
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
-    var currentUrl = asset.downloadUrl;
-    HttpClientResponse? activeResponse;
-    try {
-      for (var hop = 0; hop < 5; hop++) {
-        if (!AppUpdatePolicy.isTrustedGitHubDownloadUrl(currentUrl)) {
-          throw StateError('Untrusted redirect target: $currentUrl');
-        }
-        final req = await client.getUrl(Uri.parse(currentUrl));
-        req.followRedirects = false;
-        req.headers.set(HttpHeaders.userAgentHeader, 'SingBoxUI/${AppBuildInfo.appVersion}');
-        final res = await req.close();
-        if (res.statusCode >= 300 && res.statusCode < 400) {
-          final loc = res.headers.value(HttpHeaders.locationHeader);
-          await res.drain<void>();
-          if (loc == null || loc.isEmpty) {
-            throw StateError('Redirect missing Location header');
-          }
-          currentUrl = Uri.parse(currentUrl).resolve(loc).toString();
-          continue;
-        }
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          throw StateError('Download failed (HTTP ${res.statusCode})');
-        }
-        activeResponse = res;
-        break;
-      }
-      if (activeResponse == null) {
-        throw StateError('Too many redirects downloading Windows update');
-      }
+    // Build proxy candidates while sing-box is still running!
+    final proxies = await LocalProxyHelper.detectProxyCandidates(
+      preferredMixedPort: localProxyPort,
+    );
+    final routes = <String?>[];
+    if (preferProxy && proxies.isNotEmpty) {
+      routes.addAll(proxies);
+      routes.add(null);
+    } else {
+      routes.add(null);
+      routes.addAll(proxies);
+    }
 
-      final total = activeResponse.contentLength > 0
-          ? activeResponse.contentLength
-          : asset.sizeBytes;
-      var downloaded = 0;
-      final sink = zipFile.openWrite();
-      await for (final chunk in activeResponse) {
-        sink.add(chunk);
-        downloaded += chunk.length;
-        if (total > 0 && onProgress != null) {
-          onProgress((downloaded / total).clamp(0.0, 1.0));
+    Object? lastErr;
+    bool downloadedOk = false;
+    for (final proxy in routes) {
+      final routeLabel = proxy == null ? '直连' : '代理 $proxy';
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 15);
+        client.findProxy = (_) => proxy == null ? 'DIRECT' : 'PROXY $proxy';
+        var currentUrl = asset.downloadUrl;
+        HttpClientResponse? activeResponse;
+        try {
+          for (var hop = 0; hop < 5; hop++) {
+            if (!AppUpdatePolicy.isTrustedGitHubDownloadUrl(currentUrl)) {
+              throw StateError('Untrusted redirect target: $currentUrl');
+            }
+            final req = await client
+                .getUrl(Uri.parse(currentUrl))
+                .timeout(const Duration(seconds: 20));
+            req.followRedirects = false;
+            req.headers.set(
+              HttpHeaders.userAgentHeader,
+              'SingBoxUI/${AppBuildInfo.appVersion}',
+            );
+            final res = await req.close().timeout(const Duration(seconds: 20));
+            if (res.statusCode >= 300 && res.statusCode < 400) {
+              final loc = res.headers.value(HttpHeaders.locationHeader);
+              await res.drain<void>();
+              if (loc == null || loc.isEmpty) {
+                throw StateError('Redirect missing Location header');
+              }
+              currentUrl = Uri.parse(currentUrl).resolve(loc).toString();
+              continue;
+            }
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+              throw StateError('Download failed (HTTP ${res.statusCode})');
+            }
+            activeResponse = res;
+            break;
+          }
+          if (activeResponse == null) {
+            throw StateError('Too many redirects downloading Windows update');
+          }
+
+          final total = activeResponse.contentLength > 0
+              ? activeResponse.contentLength
+              : asset.sizeBytes;
+          var downloaded = 0;
+          final sw = Stopwatch()..start();
+          var lastReportMs = 0;
+          final sink = zipFile.openWrite();
+          try {
+            await for (final chunk
+                in activeResponse.timeout(const Duration(seconds: 30))) {
+              sink.add(chunk);
+              downloaded += chunk.length;
+              if (total > 0) {
+                final elapsedMs = sw.elapsedMilliseconds;
+                if (elapsedMs - lastReportMs >= 250 || downloaded >= total) {
+                  lastReportMs = elapsedMs;
+                  final ratio = (downloaded / total).clamp(0.0, 1.0);
+                  final bytesPerSec = elapsedMs > 0
+                      ? (downloaded * 1000.0) / elapsedMs
+                      : 0.0;
+                  final speedStr = bytesPerSec >= 1024 * 1024
+                      ? '${(bytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s'
+                      : '${(bytesPerSec / 1024).toStringAsFixed(0)} KB/s';
+                  final doneMb = (downloaded / (1024 * 1024)).toStringAsFixed(1);
+                  final totalMb = (total / (1024 * 1024)).toStringAsFixed(1);
+                  final detail =
+                      '${(ratio * 100).toStringAsFixed(0)}% ($doneMb / $totalMb MB) · $speedStr [$routeLabel]';
+                  onProgress?.call(ratio);
+                  onProgressDetail?.call(ratio, detail);
+                }
+              }
+            }
+            await sink.flush();
+          } finally {
+            await sink.close();
+          }
+          downloadedOk = true;
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (await zipFile.exists()) {
+            try {
+              await zipFile.delete();
+            } catch (_) {}
+          }
+        } finally {
+          client.close(force: true);
         }
       }
-      await sink.flush();
-      await sink.close();
-    } finally {
-      client.close(force: true);
+      if (downloadedOk) break;
+    }
+
+    if (!downloadedOk) {
+      throw StateError('Windows update download failed: $lastErr');
     }
 
     final expected = AppUpdatePolicy.normalizeSha256Digest(asset.sha256Digest);
     if (expected != null) {
+      onProgressDetail?.call(1.0, '正在校验 SHA-256...');
       final digest = await sha256.bind(zipFile.openRead()).first;
       final actual = digest.toString().toLowerCase();
       if (actual != expected) {
+        try {
+          await zipFile.delete();
+        } catch (_) {}
         throw StateError('SHA-256 mismatch (expected $expected, got $actual)');
       }
+    }
+
+    final exePath = Platform.resolvedExecutable;
+    final exeDir = p.dirname(exePath);
+    final exeName = p.basename(exePath);
+
+    // Prefer native relocated sin_box_updater.exe with --apply-zip (no network needed after disconnect!)
+    final updaterSrc = await findWindowsUpdaterExe();
+    if (updaterSrc != null) {
+      final workDir = Directory(p.join(tmpRoot.path, 'sin_box_ui_updater'));
+      if (!await workDir.exists()) {
+        await workDir.create(recursive: true);
+      }
+      final relocatedExe = p.join(workDir.path, 'sin_box_updater.exe');
+      await File(updaterSrc).copy(relocatedExe);
+      final logFile = p.join(workDir.path, 'updater.log');
+      final args = buildWindowsUpdaterArgs(
+        repo: '${AppBuildInfo.githubOwner}/${AppBuildInfo.githubRepo}',
+        currentVersion: AppBuildInfo.appVersion,
+        targetDir: exeDir,
+        exeName: exeName,
+        waitPid: pid,
+        remoteVersion: remoteVersion,
+        applyZipPath: zipFile.path,
+        sha256Digest: expected,
+        logFile: logFile,
+      );
+      await onBeforeExit();
+      await Process.start(
+        relocatedExe,
+        args,
+        workingDirectory: workDir.path,
+        mode: ProcessStartMode.detached,
+      );
+      exit(0);
     }
 
     await extractDir.create(recursive: true);
@@ -566,9 +705,6 @@ class SelfUpdateService {
       throw StateError('Failed to extract update zip: ${expandRes.stderr}');
     }
 
-    final exePath = Platform.resolvedExecutable;
-    final exeDir = p.dirname(exePath);
-    final exeName = p.basename(exePath);
     final scriptFile = File(p.join(updateDir.path, 'apply_update.ps1'));
     await scriptFile.writeAsString('''
 param()

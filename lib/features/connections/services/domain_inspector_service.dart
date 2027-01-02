@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../../core/services/clash_api_client.dart';
 import '../models/domain_detail.dart';
 
@@ -16,11 +18,19 @@ class _CacheEntry<T> {
 class DomainInspectorService {
   DomainInspectorService({
     this.cacheTtl = const Duration(minutes: 15),
+    this.persistentIcpTtl = const Duration(days: 7),
     this.requestTimeout = const Duration(seconds: 6),
   });
 
+  static const String icpPrefsKey = 'sin_box_ui_icp_cache_v1';
+  static const int maxPersistentIcpEntries = 300;
+
   final Duration cacheTtl;
+  final Duration persistentIcpTtl;
   final Duration requestTimeout;
+
+  Future<void>? _persistentLoadFuture;
+  bool _persistentLoaded = false;
 
   final Map<String, _CacheEntry<DomainIcpInfo>> _icpCache = {};
   final Map<String, Future<DomainIcpInfo>> _icpInFlight = {};
@@ -626,10 +636,90 @@ class DomainInspectorService {
   // Cache controls
   // ---------------------------------------------------------------------------
 
-  void clearCache() {
+  Future<void> ensurePersistentCacheLoaded() {
+    if (_persistentLoaded) return Future.value();
+    final inFlight = _persistentLoadFuture;
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString(icpPrefsKey);
+        if (raw != null && raw.isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            final now = DateTime.now();
+            decoded.forEach((key, value) {
+              if (value is! Map) return;
+              final domain = normalizeHost(key.toString());
+              if (domain.isEmpty) return;
+              final storedMs = (value['storedAtMs'] as num?)?.toInt();
+              if (storedMs == null) return;
+              final storedAt = DateTime.fromMillisecondsSinceEpoch(storedMs);
+              if (now.difference(storedAt) > persistentIcpTtl) return;
+              final info = DomainIcpInfo(
+                domain: domain,
+                hasIcp: value['hasIcp'] == true,
+                licence: value['licence']?.toString(),
+                unitName: value['unitName']?.toString(),
+                natureName: value['natureName']?.toString(),
+                province: value['province']?.toString(),
+                source: (value['source'] ?? 'uapis.cn').toString(),
+                fetchedAt: storedAt,
+              );
+              _icpCache.putIfAbsent(domain, () => _CacheEntry(info, storedAt));
+            });
+          }
+        }
+      } catch (_) {
+        // Ignore corrupt cache safely.
+      } finally {
+        _persistentLoaded = true;
+      }
+    }();
+
+    _persistentLoadFuture = future;
+    future.whenComplete(() => _persistentLoadFuture = null);
+    return future;
+  }
+
+  Future<void> _savePersistentIcpCache() async {
+    try {
+      final now = DateTime.now();
+      final validEntries = _icpCache.entries
+          .where((e) =>
+              e.value.value.error == null &&
+              now.difference(e.value.storedAt) <= persistentIcpTtl)
+          .toList()
+        ..sort((a, b) => b.value.storedAt.compareTo(a.value.storedAt));
+
+      final map = <String, dynamic>{};
+      for (final e in validEntries.take(maxPersistentIcpEntries)) {
+        final info = e.value.value;
+        map[e.key] = {
+          'hasIcp': info.hasIcp,
+          if (info.licence != null) 'licence': info.licence,
+          if (info.unitName != null) 'unitName': info.unitName,
+          if (info.natureName != null) 'natureName': info.natureName,
+          if (info.province != null) 'province': info.province,
+          'source': info.source,
+          'storedAtMs': e.value.storedAt.millisecondsSinceEpoch,
+        };
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(icpPrefsKey, jsonEncode(map));
+    } catch (_) {}
+  }
+
+  Future<void> clearCache() async {
     _icpCache.clear();
     _ipGeoCache.clear();
     _detailCache.clear();
+    _persistentLoaded = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(icpPrefsKey);
+    } catch (_) {}
   }
 
   void invalidateHost(String host) {
@@ -646,7 +736,7 @@ class DomainInspectorService {
         normalizeHost(hostOrDomain);
     if (root.isEmpty) return null;
     final entry = _icpCache[root];
-    if (entry == null || entry.isExpired(cacheTtl)) return null;
+    if (entry == null || entry.isExpired(persistentIcpTtl)) return null;
     return entry.value;
   }
 
@@ -713,7 +803,7 @@ class DomainInspectorService {
 
     if (!forceRefresh) {
       final cached = _icpCache[root];
-      if (cached != null && !cached.isExpired(cacheTtl)) {
+      if (cached != null && !cached.isExpired(persistentIcpTtl)) {
         return Future.value(cached.value);
       }
     }
@@ -722,6 +812,13 @@ class DomainInspectorService {
     if (existing != null) return existing;
 
     final future = () async {
+      await ensurePersistentCacheLoaded();
+      if (!forceRefresh) {
+        final cached = _icpCache[root];
+        if (cached != null && !cached.isExpired(persistentIcpTtl)) {
+          return cached.value;
+        }
+      }
       final uri = Uri.https(
         'uapis.cn',
         '/api/v1/network/icp',
@@ -742,6 +839,7 @@ class DomainInspectorService {
             );
       if (info.error == null) {
         _icpCache[root] = _CacheEntry(info, DateTime.now());
+        unawaited(_savePersistentIcpCache());
       }
       return info;
     }();
@@ -1072,6 +1170,7 @@ class DomainInspectorService {
     int maxDomains = 15,
     int maxConcurrency = 4,
   }) async {
+    await ensurePersistentCacheLoaded();
     final grouped = <String,
         ({
           Set<String> hosts,

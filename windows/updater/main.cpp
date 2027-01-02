@@ -1,3 +1,5 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <winhttp.h>
 #include <bcrypt.h>
@@ -40,6 +42,8 @@ struct Config {
   std::wstring exeName = L"sin_box_ui.exe";
   DWORD waitPid = 0;
   std::wstring assetUrl;
+  std::wstring remoteVersion;
+  std::wstring proxyUrl;
   std::wstring sha256;
   std::wstring applyZip;
   std::wstring logFile;
@@ -585,17 +589,129 @@ std::wstring QueryHeaderString(HINTERNET hReq, DWORD query) {
   return buf;
 }
 
-HttpResult HttpGetString(const std::wstring& initialUrl,
-                         const std::wstring& headers,
-                         const std::atomic<bool>* cancelFlag = nullptr) {
+std::wstring NormalizeWinHttpProxy(const std::wstring& raw) {
+  std::wstring s = Trim(raw);
+  if (s.empty()) return {};
+  const std::wstring lower = ToLower(s);
+  if (lower.rfind(L"https://", 0) == 0) {
+    s.erase(0, 8);
+  } else if (lower.rfind(L"http://", 0) == 0) {
+    s.erase(0, 7);
+  } else if (lower.rfind(L"socks5://", 0) == 0) {
+    s.erase(0, 9);
+  } else if (lower.rfind(L"socks://", 0) == 0) {
+    s.erase(0, 8);
+  }
+  while (!s.empty() && s.back() == L'/') s.pop_back();
+  return Trim(s);
+}
+
+std::wstring ExtractVersionFromAssetUrl(const std::wstring& url) {
+  const std::wstring marker = L"/releases/download/";
+  const size_t pos = ToLower(url).find(marker);
+  if (pos == std::wstring::npos) return {};
+  const size_t start = pos + marker.size();
+  const size_t end = url.find(L'/', start);
+  if (end == std::wstring::npos || end <= start) return {};
+  return Trim(url.substr(start, end - start));
+}
+
+std::wstring DetectLocalLoopbackProxy() {
+  WSADATA wsa = {};
+  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return {};
+
+  std::wstring found;
+  const unsigned short ports[] = {10808, 7890, 7897, 10809, 10800};
+  for (unsigned short port : ports) {
+    SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == INVALID_SOCKET) continue;
+
+    u_long nonBlocking = 1;
+    ioctlsocket(sock, FIONBIO, &nonBlocking);
+
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    InetPtonW(AF_INET, L"127.0.0.1", &addr.sin_addr);
+
+    const int rc = connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    bool open = false;
+    if (rc == 0) {
+      open = true;
+    } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+      fd_set writeSet;
+      FD_ZERO(&writeSet);
+      FD_SET(sock, &writeSet);
+      timeval tv = {};
+      tv.tv_sec = 0;
+      tv.tv_usec = 150000;  // 150ms
+      const int sel = select(0, nullptr, &writeSet, nullptr, &tv);
+      if (sel > 0) {
+        int soErr = 0;
+        int soLen = sizeof(soErr);
+        if (getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soLen) == 0 &&
+            soErr == 0) {
+          open = true;
+        }
+      }
+    }
+    closesocket(sock);
+    if (open) {
+      found = L"127.0.0.1:" + std::to_wstring(port);
+      break;
+    }
+  }
+
+  WSACleanup();
+  return found;
+}
+
+struct ProxyCandidate {
+  DWORD accessType = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+  std::wstring proxySpec;
+  std::wstring label;
+};
+
+std::vector<ProxyCandidate> BuildProxyCandidates(const std::wstring& explicitProxy) {
+  std::vector<ProxyCandidate> list;
+  const std::wstring normExplicit = NormalizeWinHttpProxy(explicitProxy);
+  if (!normExplicit.empty()) {
+    list.push_back({WINHTTP_ACCESS_TYPE_NAMED_PROXY, normExplicit, L"Proxy " + normExplicit});
+  }
+  list.push_back({WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, L"", L"Auto"});
+  const std::wstring loopback = DetectLocalLoopbackProxy();
+  if (!loopback.empty() && ToLower(loopback) != ToLower(normExplicit)) {
+    list.push_back({WINHTTP_ACCESS_TYPE_NAMED_PROXY, loopback, L"Proxy " + loopback});
+  }
+  list.push_back({WINHTTP_ACCESS_TYPE_NO_PROXY, L"", L"Direct"});
+  return list;
+}
+
+bool IsTransientWinHttpError(DWORD err) {
+  return err == ERROR_WINHTTP_CANNOT_CONNECT ||
+         err == ERROR_WINHTTP_TIMEOUT ||
+         err == ERROR_WINHTTP_CONNECTION_ERROR ||
+         err == ERROR_WINHTTP_INVALID_SERVER_RESPONSE ||
+         err == ERROR_WINHTTP_NAME_NOT_RESOLVED;
+}
+
+HttpResult HttpGetStringOnce(const std::wstring& initialUrl,
+                             const std::wstring& headers,
+                             const ProxyCandidate& candidate,
+                             const std::atomic<bool>* cancelFlag,
+                             DWORD& lastWinErrOut) {
   HttpResult res;
+  lastWinErrOut = 0;
   std::wstring currentUrl = initialUrl;
 
-  WinHttpHandle session(WinHttpOpen(L"SingBoxUI-Updater/1.2.0",
-                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                    WINHTTP_NO_PROXY_NAME,
+  const wchar_t* proxyArg =
+      candidate.proxySpec.empty() ? WINHTTP_NO_PROXY_NAME : candidate.proxySpec.c_str();
+  WinHttpHandle session(WinHttpOpen(L"SingBoxUI-Updater/1.3.0",
+                                    candidate.accessType,
+                                    proxyArg,
                                     WINHTTP_NO_PROXY_BYPASS, 0));
   if (!session.valid()) {
+    lastWinErrOut = GetLastError();
     res.error = L"WinHttpOpen failed";
     return res;
   }
@@ -622,6 +738,7 @@ HttpResult HttpGetString(const std::wstring& initialUrl,
 
     WinHttpHandle conn(WinHttpConnect(session, host.c_str(), port, 0));
     if (!conn.valid()) {
+      lastWinErrOut = GetLastError();
       res.error = L"WinHttpConnect failed for " + host;
       return res;
     }
@@ -630,6 +747,7 @@ HttpResult HttpGetString(const std::wstring& initialUrl,
     WinHttpHandle req(WinHttpOpenRequest(conn, L"GET", path.c_str(), nullptr,
                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!req.valid()) {
+      lastWinErrOut = GetLastError();
       res.error = L"WinHttpOpenRequest failed";
       return res;
     }
@@ -641,7 +759,9 @@ HttpResult HttpGetString(const std::wstring& initialUrl,
                             headers.empty() ? 0 : static_cast<DWORD>(headers.size()),
                             WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, nullptr)) {
-      res.error = L"Network request failed (err=" + std::to_wstring(GetLastError()) + L")";
+      lastWinErrOut = GetLastError();
+      res.error = L"Network request failed (err=" + std::to_wstring(lastWinErrOut) +
+                  L", route=" + candidate.label + L")";
       return res;
     }
 
@@ -686,20 +806,53 @@ HttpResult HttpGetString(const std::wstring& initialUrl,
   return res;
 }
 
+HttpResult HttpGetString(const std::wstring& initialUrl,
+                         const std::wstring& headers,
+                         const std::wstring& explicitProxy,
+                         std::wstring& usedRouteOut,
+                         const std::atomic<bool>* cancelFlag = nullptr) {
+  const auto candidates = BuildProxyCandidates(explicitProxy);
+  HttpResult lastRes;
+  for (const auto& candidate : candidates) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      if (cancelFlag && cancelFlag->load()) {
+        lastRes.error = L"Cancelled";
+        return lastRes;
+      }
+      DWORD winErr = 0;
+      lastRes = HttpGetStringOnce(initialUrl, headers, candidate, cancelFlag, winErr);
+      if (lastRes.error.empty()) {
+        usedRouteOut = candidate.label;
+        return lastRes;
+      }
+      if (cancelFlag && cancelFlag->load()) return lastRes;
+      if (!IsTransientWinHttpError(winErr)) break;
+      Sleep(250);
+    }
+  }
+  return lastRes;
+}
+
 template <typename ProgressFn>
-bool HttpDownloadFile(const std::wstring& initialUrl,
-                      const fs::path& destFile,
-                      std::uint64_t hintTotalBytes,
-                      std::wstring& errorOut,
-                      const std::atomic<bool>* cancelFlag,
-                      ProgressFn&& onProgress) {
+bool HttpDownloadFileOnce(const std::wstring& initialUrl,
+                          const fs::path& destFile,
+                          std::uint64_t hintTotalBytes,
+                          const ProxyCandidate& candidate,
+                          std::wstring& errorOut,
+                          DWORD& lastWinErrOut,
+                          const std::atomic<bool>* cancelFlag,
+                          ProgressFn&& onProgress) {
+  lastWinErrOut = 0;
   std::wstring currentUrl = initialUrl;
 
-  WinHttpHandle session(WinHttpOpen(L"SingBoxUI-Updater/1.2.0",
-                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                    WINHTTP_NO_PROXY_NAME,
+  const wchar_t* proxyArg =
+      candidate.proxySpec.empty() ? WINHTTP_NO_PROXY_NAME : candidate.proxySpec.c_str();
+  WinHttpHandle session(WinHttpOpen(L"SingBoxUI-Updater/1.3.0",
+                                    candidate.accessType,
+                                    proxyArg,
                                     WINHTTP_NO_PROXY_BYPASS, 0));
   if (!session.valid()) {
+    lastWinErrOut = GetLastError();
     errorOut = L"WinHttpOpen failed";
     return false;
   }
@@ -726,6 +879,7 @@ bool HttpDownloadFile(const std::wstring& initialUrl,
 
     WinHttpHandle conn(WinHttpConnect(session, host.c_str(), port, 0));
     if (!conn.valid()) {
+      lastWinErrOut = GetLastError();
       errorOut = L"Failed to connect to " + host;
       return false;
     }
@@ -734,6 +888,7 @@ bool HttpDownloadFile(const std::wstring& initialUrl,
     WinHttpHandle req(WinHttpOpenRequest(conn, L"GET", path.c_str(), nullptr,
                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!req.valid()) {
+      lastWinErrOut = GetLastError();
       errorOut = L"Failed to open HTTP request";
       return false;
     }
@@ -744,7 +899,9 @@ bool HttpDownloadFile(const std::wstring& initialUrl,
     if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                             WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, nullptr)) {
-      errorOut = L"Download request failed (err=" + std::to_wstring(GetLastError()) + L")";
+      lastWinErrOut = GetLastError();
+      errorOut = L"Download request failed (err=" + std::to_wstring(lastWinErrOut) +
+                 L", route=" + candidate.label + L")";
       return false;
     }
 
@@ -785,7 +942,8 @@ bool HttpDownloadFile(const std::wstring& initialUrl,
     }
 
     std::uint64_t downloaded = 0;
-    std::vector<char> buf(64 * 1024);
+    const ULONGLONG startTick = GetTickCount64();
+    std::vector<char> buf(256 * 1024);
     for (;;) {
       if (cancelFlag && cancelFlag->load()) {
         out.close();
@@ -796,14 +954,19 @@ bool HttpDownloadFile(const std::wstring& initialUrl,
       }
       DWORD read = 0;
       if (!WinHttpReadData(req, buf.data(), static_cast<DWORD>(buf.size()), &read)) {
+        lastWinErrOut = GetLastError();
         out.close();
-        errorOut = L"Network read error (err=" + std::to_wstring(GetLastError()) + L")";
+        errorOut = L"Network read error (err=" + std::to_wstring(lastWinErrOut) +
+                   L", route=" + candidate.label + L")";
         return false;
       }
       if (read == 0) break;
       out.write(buf.data(), static_cast<std::streamsize>(read));
       downloaded += read;
-      onProgress(downloaded, totalBytes);
+      const ULONGLONG elapsedMs = GetTickCount64() - startTick;
+      const double bytesPerSec =
+          (elapsedMs > 0) ? (static_cast<double>(downloaded) * 1000.0) / static_cast<double>(elapsedMs) : 0.0;
+      onProgress(downloaded, totalBytes, bytesPerSec, candidate.label);
     }
     out.flush();
     out.close();
@@ -815,6 +978,39 @@ bool HttpDownloadFile(const std::wstring& initialUrl,
   }
 
   errorOut = L"Too many redirects while downloading update";
+  return false;
+}
+
+template <typename ProgressFn>
+bool HttpDownloadFile(const std::wstring& initialUrl,
+                      const fs::path& destFile,
+                      std::uint64_t hintTotalBytes,
+                      const std::wstring& explicitProxy,
+                      std::wstring& usedRouteOut,
+                      std::wstring& errorOut,
+                      const std::atomic<bool>* cancelFlag,
+                      ProgressFn&& onProgress) {
+  const auto candidates = BuildProxyCandidates(explicitProxy);
+  for (const auto& candidate : candidates) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      if (cancelFlag && cancelFlag->load()) {
+        errorOut = L"Cancelled";
+        return false;
+      }
+      DWORD winErr = 0;
+      const bool ok = HttpDownloadFileOnce(
+          initialUrl, destFile, hintTotalBytes, candidate, errorOut, winErr, cancelFlag, onProgress);
+      if (ok) {
+        usedRouteOut = candidate.label;
+        return true;
+      }
+      std::error_code ec;
+      fs::remove(destFile, ec);
+      if (cancelFlag && cancelFlag->load()) return false;
+      if (!IsTransientWinHttpError(winErr)) break;
+      Sleep(300);
+    }
+  }
   return false;
 }
 
@@ -1009,13 +1205,17 @@ fs::path ResolvePayloadRoot(const fs::path& extractDir) {
 bool CopyDirectoryWithRetry(const fs::path& srcRoot,
                             const fs::path& dstRoot,
                             const fs::path& backupRoot,
+                            const Logger& logger,
+                            size_t& updatedCountOut,
                             std::wstring& errorOut) {
   std::error_code ec;
   fs::create_directories(dstRoot, ec);
   fs::create_directories(backupRoot, ec);
+  updatedCountOut = 0;
 
   std::vector<fs::path> copiedRelPaths;
   std::vector<fs::path> backedUpRelPaths;
+  std::vector<std::wstring> updatedBinaries;
 
   for (auto it = fs::recursive_directory_iterator(srcRoot, ec);
        it != fs::recursive_directory_iterator(); ++it) {
@@ -1029,7 +1229,8 @@ bool CopyDirectoryWithRetry(const fs::path& srcRoot,
 
     fs::create_directories(dst.parent_path(), ec);
     const fs::path backupDst = backupRoot / rel;
-    if (fs::exists(dst, ec)) {
+    const bool dstExisted = fs::exists(dst, ec);
+    if (dstExisted) {
       fs::create_directories(backupDst.parent_path(), ec);
       fs::copy_file(dst, backupDst, fs::copy_options::overwrite_existing, ec);
       if (!ec) {
@@ -1046,6 +1247,22 @@ bool CopyDirectoryWithRetry(const fs::path& srcRoot,
         break;
       }
       Sleep(300);
+    }
+
+    // Rename-aside fallback when an executable or DLL is still temporarily locked.
+    if (!ok && dstExisted) {
+      const std::wstring oldPath = dst.wstring() + L".old_update";
+      if (MoveFileExW(dst.c_str(), oldPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        ec.clear();
+        fs::copy_file(it->path(), dst, fs::copy_options::overwrite_existing, ec);
+        if (!ec) {
+          ok = true;
+          MoveFileExW(oldPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+          logger.Log(L"Replaced locked file via rename-aside: " + rel.wstring());
+        } else {
+          MoveFileExW(oldPath.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+      }
     }
 
     if (!ok) {
@@ -1066,8 +1283,22 @@ bool CopyDirectoryWithRetry(const fs::path& srcRoot,
       }
       return false;
     }
+
     copiedRelPaths.push_back(rel);
+    updatedCountOut++;
+    const std::wstring extLower = ToLower(rel.extension().wstring());
+    if (extLower == L".exe" || extLower == L".dll") {
+      updatedBinaries.push_back(rel.wstring());
+    }
   }
+
+  std::wstring binList;
+  for (size_t i = 0; i < updatedBinaries.size(); ++i) {
+    if (i > 0) binList += L", ";
+    binList += updatedBinaries[i];
+  }
+  logger.Log(L"Installed " + std::to_wstring(updatedCountOut) + L" files" +
+             (binList.empty() ? L"" : (L" (binaries: " + binList + L")")));
   return true;
 }
 
@@ -1075,6 +1306,8 @@ bool CopyDirectoryWithRetry(const fs::path& srcRoot,
 // GitHub Release Lookup
 // ---------------------------------------------------------------------------
 bool FetchLatestRelease(const std::wstring& repo,
+                        const std::wstring& explicitProxy,
+                        std::wstring& usedRouteOut,
                         ReleaseInfo& out,
                         std::wstring& errorOut,
                         const std::atomic<bool>* cancelFlag = nullptr) {
@@ -1083,7 +1316,7 @@ bool FetchLatestRelease(const std::wstring& repo,
       L"Accept: application/vnd.github+json\r\n"
       L"X-GitHub-Api-Version: 2022-11-28\r\n";
 
-  const HttpResult http = HttpGetString(apiUrl, headers, cancelFlag);
+  const HttpResult http = HttpGetString(apiUrl, headers, explicitProxy, usedRouteOut, cancelFlag);
   if (!http.error.empty()) {
     errorOut = http.error;
     return false;
@@ -1177,6 +1410,8 @@ Config ParseCommandLine() {
     else if (arg == L"--wait-pid") {
       try { cfg.waitPid = static_cast<DWORD>(std::stoul(nextVal())); } catch (...) {}
     } else if (arg == L"--asset-url") cfg.assetUrl = nextVal();
+    else if (arg == L"--remote-version") cfg.remoteVersion = nextVal();
+    else if (arg == L"--proxy") cfg.proxyUrl = nextVal();
     else if (arg == L"--sha256") cfg.sha256 = NormalizeSha256(nextVal());
     else if (arg == L"--apply-zip") cfg.applyZip = nextVal();
     else if (arg == L"--log-file") cfg.logFile = nextVal();
@@ -1228,6 +1463,8 @@ bool MaybeRelocateAndRelaunch(const Config& cfg) {
   if (!cfg.currentVersion.empty()) cmd += L" --current-version " + QuoteArg(cfg.currentVersion);
   if (cfg.waitPid != 0) cmd += L" --wait-pid " + std::to_wstring(cfg.waitPid);
   if (!cfg.assetUrl.empty()) cmd += L" --asset-url " + QuoteArg(cfg.assetUrl);
+  if (!cfg.remoteVersion.empty()) cmd += L" --remote-version " + QuoteArg(cfg.remoteVersion);
+  if (!cfg.proxyUrl.empty()) cmd += L" --proxy " + QuoteArg(cfg.proxyUrl);
   if (!cfg.sha256.empty()) cmd += L" --sha256 " + QuoteArg(cfg.sha256);
   if (!cfg.applyZip.empty()) cmd += L" --apply-zip " + QuoteArg(cfg.applyZip);
   if (!cfg.logFile.empty()) cmd += L" --log-file " + QuoteArg(cfg.logFile);
@@ -1268,12 +1505,17 @@ DWORD ExecuteUpdate(const Config& cfg, AppUiState* ui, const Logger& logger) {
   const fs::path tempRoot = GetTempUpdaterRoot();
   const DWORD tick = GetTickCount();
 
-  std::wstring remoteTag;
+  std::wstring remoteTag = Trim(cfg.remoteVersion);
   std::wstring downloadUrl = cfg.assetUrl;
+  if (remoteTag.empty() && !downloadUrl.empty()) {
+    remoteTag = ExtractVersionFromAssetUrl(downloadUrl);
+  }
   std::wstring expectedSha256 = cfg.sha256;
   std::uint64_t expectedSize = 0;
 
   logger.Log(L"Updater started: target=" + cfg.targetDir + L" current=" + localVer +
+             (remoteTag.empty() ? L"" : (L" remote=" + remoteTag)) +
+             (cfg.proxyUrl.empty() ? L"" : (L" proxy=" + cfg.proxyUrl)) +
              L" repo=" + cfg.repo);
 
   if (cfg.applyZip.empty()) {
@@ -1281,11 +1523,13 @@ DWORD ExecuteUpdate(const Config& cfg, AppUiState* ui, const Logger& logger) {
       PostProgress(ui, L"Checking GitHub Releases...", -1, cfg.repo);
       ReleaseInfo rel;
       std::wstring err;
-      if (!FetchLatestRelease(cfg.repo, rel, err, cancelFlag)) {
+      std::wstring routeUsed;
+      if (!FetchLatestRelease(cfg.repo, cfg.proxyUrl, routeUsed, rel, err, cancelFlag)) {
         logger.Log(L"Release check failed: " + err);
         PostFinish(ui, kExitError, err);
         return kExitError;
       }
+      logger.Log(L"Release lookup succeeded via " + routeUsed + L": tag=" + rel.tagName);
       remoteTag = rel.tagName;
       if (!cfg.force && !IsNewerVersion(rel.tagName, localVer)) {
         logger.Log(L"Already up to date: local=" + localVer + L" remote=" + rel.tagName);
@@ -1329,18 +1573,28 @@ DWORD ExecuteUpdate(const Config& cfg, AppUiState* ui, const Logger& logger) {
                  remoteTag.empty() ? L"Downloading update..." : (L"Downloading " + remoteTag + L"..."),
                  0, L"0%");
     std::wstring err;
+    std::wstring routeUsed;
     int lastPct = -1;
+    ULONGLONG lastUiTick = 0;
     const bool ok = HttpDownloadFile(
-        downloadUrl, zipPath, expectedSize, err, cancelFlag,
-        [&](std::uint64_t done, std::uint64_t total) {
+        downloadUrl, zipPath, expectedSize, cfg.proxyUrl, routeUsed, err, cancelFlag,
+        [&](std::uint64_t done, std::uint64_t total, double bytesPerSec, const std::wstring& route) {
+          const ULONGLONG nowTick = GetTickCount64();
           if (total > 0) {
             const int pct = static_cast<int>(std::min<std::uint64_t>(100, (done * 100) / total));
-            if (pct != lastPct) {
+            if (pct != lastPct || (nowTick - lastUiTick) >= 500) {
               lastPct = pct;
+              lastUiTick = nowTick;
               const double mbDone = static_cast<double>(done) / (1024.0 * 1024.0);
               const double mbTotal = static_cast<double>(total) / (1024.0 * 1024.0);
-              wchar_t detail[128] = {};
-              swprintf_s(detail, L"%d%% (%.1f / %.1f MB)", pct, mbDone, mbTotal);
+              wchar_t detail[192] = {};
+              if (bytesPerSec >= 1024.0 * 1024.0) {
+                swprintf_s(detail, L"%d%% (%.1f / %.1f MB) · %.1f MB/s [%s]",
+                           pct, mbDone, mbTotal, bytesPerSec / (1024.0 * 1024.0), route.c_str());
+              } else {
+                swprintf_s(detail, L"%d%% (%.1f / %.1f MB) · %.0f KB/s [%s]",
+                           pct, mbDone, mbTotal, bytesPerSec / 1024.0, route.c_str());
+              }
               PostProgress(ui,
                            remoteTag.empty() ? L"Downloading update..." : (L"Downloading " + remoteTag + L"..."),
                            pct, detail);
@@ -1355,6 +1609,7 @@ DWORD ExecuteUpdate(const Config& cfg, AppUiState* ui, const Logger& logger) {
       PostFinish(ui, code, err);
       return code;
     }
+    logger.Log(L"Download completed via " + routeUsed);
   }
 
   if (!expectedSha256.empty()) {
@@ -1405,10 +1660,13 @@ DWORD ExecuteUpdate(const Config& cfg, AppUiState* ui, const Logger& logger) {
     WaitForProcessExit(cfg.waitPid, 20000);
   }
   TerminateProcessesInsideDir(fs::path(cfg.targetDir), L"sing-box.exe");
+  TerminateProcessesInsideDir(fs::path(cfg.targetDir), L"debug.exe");
+  TerminateProcessesInsideDir(fs::path(cfg.targetDir), L"sin_box_updater.exe");
 
   PostProgress(ui, L"Installing update files...", -1);
   std::wstring copyErr;
-  if (!CopyDirectoryWithRetry(payloadRoot, fs::path(cfg.targetDir), backupDir, copyErr)) {
+  size_t updatedFiles = 0;
+  if (!CopyDirectoryWithRetry(payloadRoot, fs::path(cfg.targetDir), backupDir, logger, updatedFiles, copyErr)) {
     logger.Log(copyErr);
     std::error_code ec;
     fs::remove_all(stageDir, ec);
@@ -1569,8 +1827,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
   if (cfg.checkOnly) {
     ReleaseInfo rel;
     std::wstring err;
+    std::wstring routeUsed;
     const std::wstring localVer = ReadLocalVersion(cfg);
-    if (!FetchLatestRelease(cfg.repo, rel, err)) {
+    if (!FetchLatestRelease(cfg.repo, cfg.proxyUrl, routeUsed, rel, err)) {
       WriteStdoutLine("status=error");
       WriteStdoutLine("error=" + WideToUtf8(err));
       return static_cast<int>(kExitError);
@@ -1579,6 +1838,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     WriteStdoutLine(std::string("status=") + (hasUpdate ? "update_available" : "up_to_date"));
     WriteStdoutLine("current=" + WideToUtf8(localVer));
     WriteStdoutLine("version=" + WideToUtf8(rel.tagName));
+    WriteStdoutLine("route=" + WideToUtf8(routeUsed));
     if (rel.hasAsset) {
       WriteStdoutLine("asset=" + WideToUtf8(rel.windowsAsset.name));
       WriteStdoutLine("url=" + WideToUtf8(rel.windowsAsset.downloadUrl));

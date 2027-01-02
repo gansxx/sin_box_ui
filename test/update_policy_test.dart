@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sin_box_ui/features/core/services/local_proxy_helper.dart';
 import 'package:sin_box_ui/features/update/services/app_update_policy.dart';
 import 'package:sin_box_ui/features/update/services/self_update_service.dart';
 
@@ -107,6 +108,9 @@ void main() {
         exeName: 'sin_box_ui.exe',
         waitPid: 1234,
         assetUrl: 'https://github.com/gansxx/sin_box_ui/releases/download/v1.3.0/SinBoxUI-windows-x64.zip',
+        remoteVersion: 'v1.3.0',
+        proxyUrl: 'http://127.0.0.1:10808',
+        applyZipPath: r'C:\Temp\update.zip',
         sha256Digest: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         logFile: r'C:\Temp\updater.log',
         force: true,
@@ -120,9 +124,25 @@ void main() {
       expect(args, contains('--wait-pid'));
       expect(args, contains('1234'));
       expect(args, contains('--asset-url'));
+      expect(args, contains('--remote-version'));
+      expect(args, contains('v1.3.0'));
+      expect(args, contains('--proxy'));
+      expect(args, contains('http://127.0.0.1:10808'));
+      expect(args, contains('--apply-zip'));
+      expect(args, contains(r'C:\Temp\update.zip'));
       expect(args, contains('--sha256'));
       expect(args, contains('--log-file'));
       expect(args, contains('--force'));
+    });
+
+    test('LocalProxyHelper normalizes proxy URLs and WinINET syntax', () {
+      expect(LocalProxyHelper.normalizeHostPort('http://127.0.0.1:10808/'), '127.0.0.1:10808');
+      expect(LocalProxyHelper.normalizeHostPort('socks5://127.0.0.1:7890'), '127.0.0.1:7890');
+      expect(
+        LocalProxyHelper.normalizeHostPort('http=127.0.0.1:7890;https=127.0.0.1:7897'),
+        '127.0.0.1:7890',
+      );
+      expect(LocalProxyHelper.normalizeHostPort('invalid'), isNull);
     });
   });
 }

@@ -7,6 +7,7 @@ import 'package:sin_box_ui/features/diagnostics/diagnostics_provider.dart';
 import 'package:sin_box_ui/features/diagnostics/diagnostics_screen.dart';
 import 'package:sin_box_ui/features/diagnostics/diagnostics_service.dart';
 import 'package:sin_box_ui/features/routing/models/route_rule.dart';
+import 'package:sin_box_ui/features/settings/models/app_settings.dart';
 import 'package:sin_box_ui/features/state/app_providers.dart';
 
 class _SeededDiagnosticsNotifier extends DiagnosticsNotifier {
@@ -162,6 +163,49 @@ void main() {
       expect(batch.skippedCount, 1);
       expect(notifier.isDomainCoveredByActiveDirectRules('www.meituan.com'), isTrue);
       expect(notifier.isDomainCoveredByActiveDirectRules('ctrip.com'), isTrue);
+
+      // Process direct & proxy rules deduplicate and insert cleanly.
+      final p1 = await notifier.addProcessRuleToActiveGroup(
+        'WeChat.exe',
+        RouteRuleAction.direct,
+      );
+      expect(p1.added, isTrue);
+      final pDup = await notifier.addProcessRuleToActiveGroup(
+        'wechat.exe',
+        RouteRuleAction.direct,
+      );
+      expect(pDup.added, isFalse);
+      expect(pDup.alreadyExists, isTrue);
+
+      final pProxy = await notifier.addProcessRuleToActiveGroup(
+        'chrome.exe',
+        RouteRuleAction.proxy,
+      );
+      expect(pProxy.added, isTrue);
+
+      final updatedRules = container.read(settingsProvider).effectiveRouteRules;
+      expect(
+        updatedRules.any((r) => r.id == SettingsNotifier.customProcessDirectRuleId),
+        isTrue,
+      );
+      expect(
+        updatedRules.any((r) => r.id == SettingsNotifier.customProcessProxyRuleId),
+        isTrue,
+      );
+    });
+
+    test('AppSettings serializes minimizeToTray and launchAtStartup with safe defaults', () {
+      final legacy = AppSettings.fromJson(const {});
+      expect(legacy.minimizeToTray, isTrue);
+      expect(legacy.launchAtStartup, isFalse);
+
+      final updated = legacy.copyWith(
+        minimizeToTray: false,
+        launchAtStartup: true,
+      );
+      final restored = AppSettings.fromJson(updated.toJson());
+      expect(restored.minimizeToTray, isFalse);
+      expect(restored.launchAtStartup, isTrue);
     });
   });
 

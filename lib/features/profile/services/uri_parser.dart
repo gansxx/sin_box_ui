@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../core/services/local_proxy_helper.dart';
 import '../models/proxy_node.dart';
 
 class ProxyUriParser {
@@ -665,6 +666,8 @@ class ProxyUriParser {
     String url, {
     String? customName,
     http.Client? client,
+    int? localProxyPort,
+    bool preferProxy = false,
   }) async {
     final parsedUrl = Uri.parse(url.trim());
     if (!parsedUrl.hasScheme ||
@@ -672,85 +675,103 @@ class ProxyUriParser {
       throw const FormatException('Subscription URL must start with http:// or https://');
     }
 
-    final httpClient = client ?? http.Client();
-    final shouldClose = client == null;
-    try {
-      final response = await httpClient.get(
+    const reqHeaders = {
+      'User-Agent': 'HiddifyNext/2.0 (sing-box)',
+      'Accept': '*/*',
+    };
+
+    late final int statusCode;
+    late final List<int> bodyBytes;
+    late final Map<String, String> headers;
+
+    if (client != null) {
+      final response = await client
+          .get(parsedUrl, headers: reqHeaders)
+          .timeout(const Duration(seconds: 20));
+      statusCode = response.statusCode;
+      bodyBytes = response.bodyBytes;
+      headers = {
+        for (final entry in response.headers.entries)
+          entry.key.toLowerCase(): entry.value,
+      };
+    } else {
+      final res = await LocalProxyHelper.getBytesWithProxyFallback(
         parsedUrl,
-        headers: const {
-          'User-Agent': 'HiddifyNext/2.0 (sing-box)',
-          'Accept': '*/*',
-        },
-      ).timeout(const Duration(seconds: 20));
+        headers: reqHeaders,
+        preferredMixedPort: localProxyPort,
+        preferProxy: preferProxy,
+        timeout: const Duration(seconds: 20),
+      );
+      statusCode = res.statusCode;
+      bodyBytes = res.bodyBytes;
+      headers = res.headers;
+    }
 
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpExceptionWithStatus(
-          response.statusCode,
-          'Subscription request failed (HTTP ${response.statusCode})',
-        );
-      }
+    if (statusCode < 200 || statusCode >= 300) {
+      throw HttpExceptionWithStatus(
+        statusCode,
+        'Subscription request failed (HTTP $statusCode)',
+      );
+    }
 
-      final body = utf8.decode(response.bodyBytes, allowMalformed: true);
-      final nodes = parseInput(body);
+    final body = utf8.decode(bodyBytes, allowMalformed: true);
+    final nodes = parseInput(body);
 
-      int? upload;
-      int? download;
-      int? total;
-      int? expire;
-      final userInfo = response.headers['subscription-userinfo'];
-      if (userInfo != null) {
-        for (final pair in userInfo.split(';')) {
-          final kv = pair.trim().split('=');
-          if (kv.length != 2) continue;
-          final k = kv[0].trim().toLowerCase();
-          final v = int.tryParse(kv[1].trim());
-          switch (k) {
-            case 'upload':
-              upload = v;
-            case 'download':
-              download = v;
-            case 'total':
-              total = v;
-            case 'expire':
-              expire = v;
-          }
+    int? upload;
+    int? download;
+    int? total;
+    int? expire;
+    final userInfo = headers['subscription-userinfo'];
+    if (userInfo != null) {
+      for (final pair in userInfo.split(';')) {
+        final kv = pair.trim().split('=');
+        if (kv.length != 2) continue;
+        final k = kv[0].trim().toLowerCase();
+        final v = int.tryParse(kv[1].trim());
+        switch (k) {
+          case 'upload':
+            upload = v;
+          case 'download':
+            download = v;
+          case 'total':
+            total = v;
+          case 'expire':
+            expire = v;
         }
       }
+    }
 
-      String name = customName?.trim() ?? '';
-      if (name.isEmpty) {
-        final profileTitle = response.headers['profile-title'];
-        if (profileTitle != null && profileTitle.trim().isNotEmpty) {
-          if (profileTitle.startsWith('base64:')) {
-            try {
-              name = _safeBase64Decode(profileTitle.substring(7)).trim();
-            } catch (_) {
-              name = profileTitle.trim();
-            }
-          } else {
+    String name = customName?.trim() ?? '';
+    if (name.isEmpty) {
+      final profileTitle = headers['profile-title'];
+      if (profileTitle != null && profileTitle.trim().isNotEmpty) {
+        if (profileTitle.startsWith('base64:')) {
+          try {
+            name = _safeBase64Decode(profileTitle.substring(7)).trim();
+          } catch (_) {
             name = profileTitle.trim();
           }
+        } else {
+          name = profileTitle.trim();
         }
       }
-      if (name.isEmpty) {
-        name = parsedUrl.host;
-      }
-
-      return ProxyProfile(
-        id: _nextId('sub'),
-        name: name,
-        nodes: nodes,
-        selectedNodeId: nodes.first.id,
-        updatedAt: DateTime.now(),
-        subscriptionUrl: url.trim(),
-        uploadBytes: upload,
-        downloadBytes: download,
-        totalBytes: total,
-        expireTimestamp: expire,
-      );
-    } finally {
-      if (shouldClose) httpClient.close();
     }
+    if (name.isEmpty) {
+      name = parsedUrl.host;
+    }
+
+    return ProxyProfile(
+      id: _nextId('sub'),
+      name: name,
+      nodes: nodes,
+      selectedNodeId: nodes.first.id,
+      updatedAt: DateTime.now(),
+      subscriptionUrl: url.trim(),
+      uploadBytes: upload,
+      downloadBytes: download,
+      totalBytes: total,
+      expireTimestamp: expire,
+    );
   }
 }
 

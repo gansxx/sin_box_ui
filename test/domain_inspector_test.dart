@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sin_box_ui/features/connections/models/domain_detail.dart';
 import 'package:sin_box_ui/features/connections/services/domain_inspector_service.dart';
 import 'package:sin_box_ui/features/core/services/clash_api_client.dart';
@@ -260,6 +263,46 @@ void main() {
       });
       expect(ipv6Conn.isDomainHost, isFalse);
       expect(ipv6Conn.destinationIp, '2001:4860:4860::8888');
+    });
+  });
+
+  group('Persistent ICP cache', () {
+    test('loads valid cached ICP entries and evicts expired entries (>7 days)', () async {
+      final now = DateTime.now();
+      final freshMs = now.subtract(const Duration(days: 2)).millisecondsSinceEpoch;
+      final expiredMs = now.subtract(const Duration(days: 9)).millisecondsSinceEpoch;
+      SharedPreferences.setMockInitialValues({
+        DomainInspectorService.icpPrefsKey: jsonEncode({
+          'fresh.cn': {
+            'hasIcp': true,
+            'licence': '京ICP备123456号',
+            'unitName': '测试公司',
+            'natureName': '企业',
+            'province': '中国 北京',
+            'source': 'uapis.cn',
+            'storedAtMs': freshMs,
+          },
+          'stale.cn': {
+            'hasIcp': true,
+            'licence': '沪ICP备000001号',
+            'storedAtMs': expiredMs,
+          },
+        }),
+      });
+
+      final service = DomainInspectorService();
+      await service.ensurePersistentCacheLoaded();
+
+      final fresh = service.peekCachedIcp('www.fresh.cn');
+      expect(fresh, isNotNull);
+      expect(fresh!.hasIcp, isTrue);
+      expect(fresh.licence, '京ICP备123456号');
+      expect(fresh.unitName, '测试公司');
+
+      expect(service.peekCachedIcp('stale.cn'), isNull);
+
+      await service.clearCache();
+      expect(service.peekCachedIcp('fresh.cn'), isNull);
     });
   });
 }

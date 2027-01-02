@@ -109,6 +109,8 @@ class AppSettings {
     this.autoDetectInterface = true,
     this.autoConnect = false,
     this.analyticsEnabled = true,
+    this.minimizeToTray = true,
+    this.launchAtStartup = false,
   });
 
   factory AppSettings.defaults() {
@@ -161,6 +163,8 @@ class AppSettings {
   final bool autoDetectInterface;
   final bool autoConnect;
   final bool analyticsEnabled;
+  final bool minimizeToTray;
+  final bool launchAtStartup;
 
   RouteRuleGroup? get activeRouteGroup {
     if (routeRuleGroups.isEmpty) return null;
@@ -223,6 +227,8 @@ class AppSettings {
     bool? autoDetectInterface,
     bool? autoConnect,
     bool? analyticsEnabled,
+    bool? minimizeToTray,
+    bool? launchAtStartup,
   }) {
     return AppSettings(
       serviceMode: serviceMode ?? this.serviceMode,
@@ -261,6 +267,8 @@ class AppSettings {
       autoDetectInterface: autoDetectInterface ?? this.autoDetectInterface,
       autoConnect: autoConnect ?? this.autoConnect,
       analyticsEnabled: analyticsEnabled ?? this.analyticsEnabled,
+      minimizeToTray: minimizeToTray ?? this.minimizeToTray,
+      launchAtStartup: launchAtStartup ?? this.launchAtStartup,
     );
   }
 
@@ -300,6 +308,8 @@ class AppSettings {
         'autoDetectInterface': autoDetectInterface,
         'autoConnect': autoConnect,
         'analyticsEnabled': analyticsEnabled,
+        'minimizeToTray': minimizeToTray,
+        'launchAtStartup': launchAtStartup,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -469,6 +479,8 @@ class AppSettings {
       autoDetectInterface: json['autoDetectInterface'] as bool? ?? true,
       autoConnect: json['autoConnect'] as bool? ?? false,
       analyticsEnabled: json['analyticsEnabled'] as bool? ?? true,
+      minimizeToTray: json['minimizeToTray'] as bool? ?? true,
+      launchAtStartup: json['launchAtStartup'] as bool? ?? false,
     );
   }
 }

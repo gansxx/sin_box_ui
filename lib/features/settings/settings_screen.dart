@@ -8,6 +8,7 @@ import '../../core/config/app_build_info.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../analytics/widgets/survey_widget.dart';
+import '../core/services/windows_tray_service.dart';
 import '../core/services/windows_tun_helper.dart';
 import '../diagnostics/diagnostics_dialog.dart';
 import '../state/app_providers.dart';
@@ -123,6 +124,48 @@ class SettingsScreen extends ConsumerWidget {
                         notifier.update(settings.copyWith(locale: sel.first)),
                   ),
                 ),
+                if (Platform.isWindows) ...[
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.minimize_rounded),
+                    title: Text(
+                      s.isZh ? '关闭窗口时最小化到系统托盘' : 'Minimize to tray on close',
+                    ),
+                    subtitle: Text(
+                      s.isZh
+                          ? '可在任务栏托盘图标右键快捷连接、切模式/节点或退出'
+                          : 'Right-click tray icon for quick controls or exit',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    value: settings.minimizeToTray,
+                    onChanged: (v) =>
+                        notifier.update(settings.copyWith(minimizeToTray: v)),
+                  ),
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.rocket_launch_outlined),
+                    title: Text(
+                      s.isZh
+                          ? 'Windows 开机自启（最小化到托盘）'
+                          : 'Launch at Windows startup (minimized)',
+                    ),
+                    value: settings.launchAtStartup,
+                    onChanged: (v) async {
+                      try {
+                        await WindowsStartupHelper.setEnabled(v);
+                        await notifier.update(
+                          settings.copyWith(launchAtStartup: v),
+                        );
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(e.toString())),
+                          );
+                        }
+                      }
+                    },
+                  ),
+                ],
               ],
             ),
           ),
@@ -525,12 +568,25 @@ class SettingsScreen extends ConsumerWidget {
                           style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                         ),
                       ],
+                      if (updateState.result!.transportRoute != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          s.isZh
+                              ? '检查链路：${updateState.result!.transportRoute}'
+                              : 'Route: ${updateState.result!.transportRoute}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                       if (updateState.downloadProgress != null) ...[
                         const SizedBox(height: 10),
                         LinearProgressIndicator(value: updateState.downloadProgress),
                         const SizedBox(height: 4),
                         Text(
-                          '${(updateState.downloadProgress! * 100).toStringAsFixed(0)}%',
+                          updateState.downloadDetail ??
+                              '${(updateState.downloadProgress! * 100).toStringAsFixed(0)}%',
                           style: const TextStyle(
                             fontSize: 11,
                             fontFamily: AppTheme.monoFont,
