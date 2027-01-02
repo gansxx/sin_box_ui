@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -70,9 +71,22 @@ class _MainShellState extends ConsumerState<_MainShell> {
 
   static const List<int> _mobilePageIndices = [0, 1, 3, 4, 6];
 
+  late final AppLifecycleListener _lifecycleListener;
+
   @override
   void initState() {
     super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: () async {
+        try {
+          await ref
+              .read(connectionProvider.notifier)
+              .disconnect()
+              .timeout(const Duration(seconds: 6));
+        } catch (_) {}
+        return AppExitResponse.exit;
+      },
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(ref.read(updateProvider.notifier).checkOnStartup());
@@ -101,6 +115,12 @@ class _MainShellState extends ConsumerState<_MainShell> {
             ),
       );
     }
+  }
+
+  @override
+  void dispose() {
+    _lifecycleListener.dispose();
+    super.dispose();
   }
 
   bool _promptShowing = false;

@@ -114,6 +114,7 @@ class WindowsCoreEngine implements CoreEngine {
   Timer? _elevatedTailTimer;
   String? _elevatedPidPath;
   String? _elevatedStopSignalPath;
+  String? _activeTunInterfaceName;
   int _elevatedOutOffset = 0;
   int _elevatedErrOffset = 0;
   final List<int> _elevatedOutPending = [];
@@ -311,6 +312,13 @@ class WindowsCoreEngine implements CoreEngine {
     }
 
     final isTunMode = settings.serviceMode == ServiceMode.vpn;
+    final rawIfName = settings.tunInterfaceName.trim();
+    final sanitizedIfName =
+        rawIfName.replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '');
+    final tunIfName =
+        sanitizedIfName.isNotEmpty ? sanitizedIfName : 'singbox-tun';
+    _activeTunInterfaceName = isTunMode ? tunIfName : null;
+
     if (isTunMode) {
       final hasWintun = await WindowsTunHelper.hasWintunDll(bin);
       if (!hasWintun) {
@@ -320,6 +328,51 @@ class WindowsCoreEngine implements CoreEngine {
         _stateController.add(CoreConnectionState.error);
         throw StateError(err);
       }
+    }
+
+    // Clean up any orphaned sing-box.exe belonging strictly to our own binary path
+    // before checking port/TUN conflicts (never touches v2rayN or other VPN cores).
+    await WindowsTunHelper.cleanupStaleOwnSingBox(
+      singBoxBinPath: bin,
+      pidFilePath: p.join(configFile.parent.path, 'sing-box-tun.pid'),
+      tunInterfaceName: isTunMode ? tunIfName : null,
+    );
+
+    final conflicts = await WindowsTunHelper.inspectVpnConflicts(
+      mixedPort: settings.mixedPort,
+      clashApiPort: settings.clashApiPort,
+      ownTunInterfaceName: tunIfName,
+      checkTunAdapters: isTunMode,
+    );
+    if (conflicts.occupiedPorts.isNotEmpty) {
+      final details = conflicts.occupiedPorts.entries
+          .map((e) => '${e.key} -> ${e.value}')
+          .join(', ');
+      final err =
+          'Local port conflict detected ($details). Close the conflicting VPN/proxy app (e.g. v2rayN/Clash) or change Mixed/Clash API port in Settings.';
+      _log(err, level: 'error');
+      _stateController.add(CoreConnectionState.error);
+      throw StateError(err);
+    }
+    if (isTunMode && conflicts.blockingTunAdapters.isNotEmpty) {
+      final names = conflicts.blockingTunAdapters.join(', ');
+      final err =
+          'Competing VPN TUN adapter is already active: $names. Disable TUN mode in v2rayN/Clash/Hiddify before enabling SinBox UI TUN mode.';
+      _log(err, level: 'error');
+      _stateController.add(CoreConnectionState.error);
+      throw StateError(err);
+    }
+    if (isTunMode && conflicts.warningTunAdapters.isNotEmpty) {
+      _log(
+        'Warning: overlapping split-route TUN adapter(s) detected: ${conflicts.warningTunAdapters.join(', ')}. Routing conflicts may occur if both capture default IPv4 routes.',
+        level: 'warn',
+      );
+    }
+    if (isTunMode && conflicts.rivalSystemProxy != null) {
+      _log(
+        'Warning: another Windows system proxy is enabled (${conflicts.rivalSystemProxy}) and may override TUN traffic in browsers.',
+        level: 'warn',
+      );
     }
 
     final isAdmin = isTunMode ? await WindowsTunHelper.isRunningAsAdmin() : false;
@@ -341,6 +394,7 @@ class WindowsCoreEngine implements CoreEngine {
         pidPath: pidPath,
         stopSignalPath: stopPath,
         parentPid: pid,
+        tunInterfaceName: tunIfName,
       );
       _elevatedPidPath = pidPath;
       _elevatedStopSignalPath = stopPath;
@@ -357,7 +411,7 @@ class WindowsCoreEngine implements CoreEngine {
           '-ExecutionPolicy',
           'Bypass',
           '-Command',
-          "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${scriptPath.replaceAll("'", "''")}')",
+          WindowsTunHelper.buildElevatedLaunchCommand(scriptPath),
         ],
         stdoutEncoding: _utf8Lenient,
         stderrEncoding: _utf8Lenient,
@@ -436,29 +490,56 @@ class WindowsCoreEngine implements CoreEngine {
         (isTunMode && !isAdmin) ? const Duration(seconds: 15) : const Duration(seconds: 6);
     final deadline = DateTime.now().add(waitTimeout);
     bool ready = false;
+    String? earlyFailureReason;
     while (DateTime.now().isBefore(deadline)) {
       if (exitedEarly) break;
-      try {
-        final socket = await Socket.connect(
-          '127.0.0.1',
-          settings.mixedPort,
-          timeout: const Duration(milliseconds: 300),
-        );
-        socket.destroy();
-        ready = true;
-        break;
-      } catch (_) {
-        await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (isTunMode && !isAdmin && _elevatedLogPath != null) {
+        final errFile = File('${_elevatedLogPath!}.err');
+        if (errFile.existsSync()) {
+          try {
+            final errText = utf8.decode(
+              errFile.readAsBytesSync(),
+              allowMalformed: true,
+            );
+            if (errText.contains('SUPERVISOR_ERROR:') ||
+                errText.contains('FATAL[')) {
+              exitedEarly = true;
+              earlyFailureReason = errText.trim().split(RegExp(r'\r?\n')).last;
+              break;
+            }
+          } catch (_) {}
+        }
       }
+      final pidReady = !(isTunMode && !isAdmin) ||
+          (_elevatedPidPath != null && File(_elevatedPidPath!).existsSync());
+      if (pidReady) {
+        try {
+          final socket = await Socket.connect(
+            '127.0.0.1',
+            settings.mixedPort,
+            timeout: const Duration(milliseconds: 300),
+          );
+          socket.destroy();
+          ready = true;
+          break;
+        } catch (_) {}
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 180));
     }
 
     if (!ready) {
+      if (isTunMode && !isAdmin && _elevatedLogPath != null) {
+        await _flushLogFile(_elevatedLogPath!, isErr: false);
+        await _flushLogFile('${_elevatedLogPath!}.err', isErr: true);
+      }
       await stop();
       _stateController.add(CoreConnectionState.error);
       throw StateError(
-        exitedEarly
-            ? 'sing-box exited early (code $exitCode). Check logs for details.'
-            : 'Timed out waiting for 127.0.0.1:${settings.mixedPort}',
+        earlyFailureReason != null && earlyFailureReason.isNotEmpty
+            ? 'sing-box TUN failed to start: $earlyFailureReason'
+            : exitedEarly
+                ? 'sing-box exited early (code $exitCode). Check logs for details.'
+                : 'Timed out waiting for 127.0.0.1:${settings.mixedPort}',
       );
     }
 
@@ -534,10 +615,12 @@ class WindowsCoreEngine implements CoreEngine {
     final wasElevated = _elevatedRunning;
     final pidPath = _elevatedPidPath;
     final stopPath = _elevatedStopSignalPath;
+    final tunIfName = _activeTunInterfaceName;
     _process = null;
     _elevatedRunning = false;
     _elevatedPidPath = null;
     _elevatedStopSignalPath = null;
+    _activeTunInterfaceName = null;
 
     if ((proc != null || wasElevated) && !_stateController.isClosed) {
       _stateController.add(CoreConnectionState.disconnecting);
@@ -558,9 +641,13 @@ class WindowsCoreEngine implements CoreEngine {
     final saveLogsSnapshot = _saveLogsToFile;
 
     if (proc != null) {
-      proc.kill(ProcessSignal.sigterm);
+      await WindowsTunHelper.stopProcessGracefully(
+        proc.pid,
+        tunInterfaceName: tunIfName,
+        timeout: const Duration(seconds: 3),
+      );
       try {
-        await proc.exitCode.timeout(const Duration(seconds: 2));
+        await proc.exitCode.timeout(const Duration(seconds: 1));
       } catch (_) {
         proc.kill(ProcessSignal.sigkill);
       }
@@ -572,7 +659,7 @@ class WindowsCoreEngine implements CoreEngine {
     if (wasElevated && stopPath != null) {
       try {
         await File(stopPath).writeAsString('stop');
-        final deadline = DateTime.now().add(const Duration(seconds: 4));
+        final deadline = DateTime.now().add(const Duration(seconds: 6));
         while (DateTime.now().isBefore(deadline)) {
           if (pidPath != null && !await File(pidPath).exists()) {
             break;

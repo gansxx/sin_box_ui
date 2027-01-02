@@ -32,7 +32,7 @@ class WindowsProxyService {
   static const String _regKey =
       r'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings';
   static const String _defaultBypass =
-      'localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>';
+      'localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;100.*;*.ts.net;<local>';
 
   static _ProxyBackup? _backup;
 
